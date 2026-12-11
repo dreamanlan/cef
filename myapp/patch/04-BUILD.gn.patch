@@ -1,5 +1,5 @@
 diff --git a/BUILD.gn b/BUILD.gn
-index 4d5ed330a..82efe6755 100644
+index 4d5ed330a..0e7278947 100644
 --- a/BUILD.gn
 +++ b/BUILD.gn
 @@ -309,6 +309,14 @@ includes_mac = gypi_paths2.includes_mac + gypi_paths2.includes_mac_capi
@@ -49,7 +49,7 @@ index 4d5ed330a..82efe6755 100644
        info_plist_target = ":${app_name}_plist"
  
        # Disable clang modules for this target (see issue #3611).
-@@ -2388,6 +2407,173 @@ if (is_mac) {
+@@ -2388,6 +2407,176 @@ if (is_mac) {
    }
  
  
@@ -125,6 +125,8 @@ index 4d5ed330a..82efe6755 100644
 +              myapp_paths.myapp_shared_sources_browser +
 +              myapp_paths.myapp_shared_sources_common +
 +              myapp_paths.myapp_shared_sources_mac +
++              myapp_paths.myapp_shared_sources_osr_mac +
++              myapp_paths.myapp_shared_sources_osr_accessibility +
 +              myapp_paths.myapp_cefclient_sources_browser +
 +              myapp_paths.myapp_cefclient_sources_common +
 +              myapp_paths.myapp_cefclient_sources_mac
@@ -137,7 +139,8 @@ index 4d5ed330a..82efe6755 100644
 +    frameworks = [
 +      "AppKit.framework",
 +      "IOSurface.framework",
-+      "OpenGL.framework",
++      "Metal.framework",
++      "QuartzCore.framework",
 +      "Security.framework",
 +    ]
 +    defines = [
@@ -223,7 +226,7 @@ index 4d5ed330a..82efe6755 100644
    #
    # cefsimple_capi app targets (Pure C API implementation).
    #
-@@ -2860,6 +3046,223 @@ if (is_mac) {
+@@ -2860,6 +3049,226 @@ if (is_mac) {
    }
  
  
@@ -254,6 +257,7 @@ index 4d5ed330a..82efe6755 100644
 +  if (is_win) {
 +    myapp_cefclient_sources_win =
 +        myapp_paths.myapp_shared_sources_win +
++        myapp_paths.myapp_shared_sources_osr_accessibility +
 +        myapp_paths.myapp_cefclient_sources_win +
 +        myapp_paths.myapp_cefclient_sources_resources_win_rc
 +
@@ -265,6 +269,7 @@ index 4d5ed330a..82efe6755 100644
 +  if (is_linux) {
 +    myapp_cefclient_sources_linux =
 +        myapp_paths.myapp_shared_sources_linux +
++        myapp_paths.myapp_shared_sources_linux_gtk +
 +        myapp_paths.myapp_cefclient_sources_linux
 +
 +    myapp_cefsimple_sources_linux = myapp_paths.myapp_cefsimple_sources_linux
@@ -329,6 +334,7 @@ index 4d5ed330a..82efe6755 100644
 +      libs = [
 +        "comctl32.lib",
 +        "d3d11.lib",
++        "hid.lib",
 +        "imm32.lib",
 +        "oleacc.lib",
 +        "rpcrt4.lib",
