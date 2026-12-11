@@ -2493,6 +2493,8 @@ if (is_mac) {
     frameworks = [
       "AppKit.framework",
       "IOSurface.framework",
+      "Metal.framework",
+      "QuartzCore.framework",
       "OpenGL.framework",
       "Security.framework",
     ]
