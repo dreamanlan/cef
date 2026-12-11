@@ -1,13 +1,13 @@
 diff --git a/libcef/browser/browser_info_manager.cc b/libcef/browser/browser_info_manager.cc
-index 0ad39d1e5..4a2690441 100644
+index 0ad39d1e5..4348e67ee 100644
 --- a/libcef/browser/browser_info_manager.cc
 +++ b/libcef/browser/browser_info_manager.cc
 @@ -220,6 +220,18 @@ bool CefBrowserInfoManager::CanCreateWindow(
        // TODO(chrome): Expose a mechanism for the client to choose default
        // creation.
        pending_popup->use_default_browser_creation = true;
-+    } else if ((disposition == WindowOpenDisposition::NEW_FOREGROUND_TAB ||
-+                disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB) &&
++    } else if ((disposition == WindowOpenDisposition::kNewForegroundTab ||
++                disposition == WindowOpenDisposition::kNewBackgroundTab) &&
 +               !base::CommandLine::ForCurrentProcess()->HasSwitch("use-chrome-style-window") &&
 +               !base::CommandLine::ForCurrentProcess()->HasSwitch("use-alloy-style") &&
 +               !base::CommandLine::ForCurrentProcess()->HasSwitch("off-screen-rendering-enabled")) {
