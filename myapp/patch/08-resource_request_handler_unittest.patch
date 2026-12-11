@@ -1,5 +1,5 @@
 diff --git a/tests/ceftests/resource_request_handler_unittest.cc b/tests/ceftests/resource_request_handler_unittest.cc
-index cbc59920f..404b1b714 100644
+index a48e5a0dd..ddcf941c9 100644
 --- a/tests/ceftests/resource_request_handler_unittest.cc
 +++ b/tests/ceftests/resource_request_handler_unittest.cc
 @@ -3,6 +3,7 @@
@@ -10,7 +10,7 @@ index cbc59920f..404b1b714 100644
  #include <cmath>
  #include <memory>
  #include <sstream>
-@@ -3103,6 +3104,13 @@ class RedirectResponseTest : public TestHandler {
+@@ -3172,6 +3173,13 @@ class RedirectResponseTest : public TestHandler {
          return RV_CANCEL;
        }
  
@@ -24,7 +24,7 @@ index cbc59920f..404b1b714 100644
        EXPECT_EQ(test_->browser_id_, browser->GetIdentifier());
  
        if (request->GetURL() == kResourceTestHtml) {
-@@ -3132,6 +3140,13 @@ class RedirectResponseTest : public TestHandler {
+@@ -3201,6 +3209,13 @@ class RedirectResponseTest : public TestHandler {
          CefRefPtr<CefFrame> frame,
          CefRefPtr<CefRequest> request) override {
        EXPECT_IO_THREAD();
@@ -38,7 +38,7 @@ index cbc59920f..404b1b714 100644
        EXPECT_EQ(test_->browser_id_, browser->GetIdentifier());
  
        if (request->GetURL() == kResourceTestHtml) {
-@@ -3149,6 +3164,13 @@ class RedirectResponseTest : public TestHandler {
+@@ -3218,6 +3233,13 @@ class RedirectResponseTest : public TestHandler {
                              CefRefPtr<CefResponse> response,
                              CefString& new_url) override {
        EXPECT_IO_THREAD();
@@ -52,7 +52,7 @@ index cbc59920f..404b1b714 100644
        EXPECT_EQ(test_->browser_id_, browser->GetIdentifier());
        EXPECT_EQ(sub_request_id_, request->GetIdentifier());
  
-@@ -3157,11 +3179,17 @@ class RedirectResponseTest : public TestHandler {
+@@ -3226,11 +3248,17 @@ class RedirectResponseTest : public TestHandler {
      }
  
      bool OnResourceResponse(CefRefPtr<CefBrowser> browser,
@@ -74,7 +74,7 @@ index cbc59920f..404b1b714 100644
        EXPECT_EQ(test_->browser_id_, browser->GetIdentifier());
  
        EXPECT_TRUE(frame.get());
-@@ -3183,7 +3211,13 @@ class RedirectResponseTest : public TestHandler {
+@@ -3252,7 +3280,13 @@ class RedirectResponseTest : public TestHandler {
          CefRefPtr<CefRequest> request,
          CefRefPtr<CefResponse> response) override {
        EXPECT_IO_THREAD();
@@ -89,7 +89,7 @@ index cbc59920f..404b1b714 100644
        EXPECT_EQ(test_->browser_id_, browser->GetIdentifier());
  
        EXPECT_TRUE(frame.get());
-@@ -3199,11 +3233,11 @@ class RedirectResponseTest : public TestHandler {
+@@ -3268,11 +3302,11 @@ class RedirectResponseTest : public TestHandler {
      }
  
      void OnResourceLoadComplete(CefRefPtr<CefBrowser> browser,
@@ -106,7 +106,7 @@ index cbc59920f..404b1b714 100644
        EXPECT_IO_THREAD();
  
        if (request->GetResourceType() == RT_FAVICON) {
-@@ -3211,7 +3245,12 @@ class RedirectResponseTest : public TestHandler {
+@@ -3280,7 +3314,12 @@ class RedirectResponseTest : public TestHandler {
          return;
        }
  
@@ -120,7 +120,7 @@ index cbc59920f..404b1b714 100644
        EXPECT_EQ(test_->browser_id_, browser->GetIdentifier());
  
        EXPECT_TRUE(frame.get());
-@@ -3472,6 +3511,935 @@ TEST(ResourceRequestHandlerTest, BeforeResourceLoadContinueAsync) {
+@@ -3544,6 +3583,935 @@ TEST(ResourceRequestHandlerTest, BeforeResourceLoadContinueAsync) {
    ReleaseAndWaitForDestructor(handler);
  }
  

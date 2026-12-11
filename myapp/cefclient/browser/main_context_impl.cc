@@ -208,7 +208,7 @@ void MainContextImpl::PopulateSettings(CefSettings* settings) {
   client::ClientAppBrowser::PopulateSettings(command_line_, *settings);
 
   // Use standard Chrome user-agent to avoid exposing cefclient identity.
-  CefString(&settings->user_agent_product) = "Chrome/156.0.8078.48";
+  CefString(&settings->user_agent_product) = "Chrome/158.0.8127.108";
 
   // Set application-specific cache path to avoid process singleton conflicts
 #if defined(__APPLE__)

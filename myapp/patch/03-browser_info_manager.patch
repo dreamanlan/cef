@@ -1,5 +1,5 @@
 diff --git a/libcef/browser/browser_info_manager.cc b/libcef/browser/browser_info_manager.cc
-index 8b077f071..2797719cd 100644
+index 0ad39d1e5..4a2690441 100644
 --- a/libcef/browser/browser_info_manager.cc
 +++ b/libcef/browser/browser_info_manager.cc
 @@ -220,6 +220,18 @@ bool CefBrowserInfoManager::CanCreateWindow(

@@ -1,57 +1,35 @@
-## 注意事项：
-1、master之外的2个分支一个对应稳定分支（应该总是切换到最新稳定分支，旧的稳定分支删除），一个是对稳定分支cef的tests工程的修改。应该总是merge官方文档指定的稳定分支代码到修改分支，不要merge主干的修改（会不兼容）
-2、编译cef应选择最新稳定分支的源码编译，cef不推荐使用master编译
-3、按cef的编译过程，这里的源码只是修改备份，另外开一个目录用来编译chromium与cef
-4、按照https://bitbucket.org/chromiumembedded/cef/wiki/BranchesAndBuilding的说明选择分支并准备相应编译环境
-5、按照https://bitbucket.org/chromiumembedded/cef/wiki/AutomatedBuildSetup.md的python脚本进行编译，但python脚本命令行需要加上--no-update，去掉--force-clean
-6、master编译说明使用c:\code作为编译根目录，update.bat里会使用这个绝对路径，按需要调整成其它剩余空间足够的磁盘目录（特别注意不要使用github的源码目录），比如d:\cef_src_build之类，分支编译可以按照master文档的目录结构来组织
-  root_dir -|
-            |- automate
-            |- chromium_git
-            |- depot_tools
-7、master编译文档https://bitbucket.org/chromiumembedded/cef/wiki/MasterBuildQuickStart可作为编译过程的参考，但分支按这个过程编译可能遇到gn命令报9009错误
-8、本github工程的修改使用beyond compare将tests目录同步到cef下的tests目录即可（注意最终编译的cef代码会拷到chorimum源码目录下，修改应同步到那里），同步后需要重新编译，因此修改cef源码后用的编译脚本不能重新checkout覆盖cef目录，否则会导致修改丢失。如5所说
-9、python脚本命令行看源码可能更清楚https://bitbucket.org/chromiumembedded/cef/raw/master/tools/automate/automate-git.py
-10、cef使用的gn环境变量说明https://github.com/chromiumembedded/cef/blob/master/BUILD.gn，chromium的gn构建配置说明https://www.chromium.org/developers/gn-build-configuration/
-11、由于代码更新会删除构建源码目录下的cef目录并重新拷贝，所以代码更新后的构建不是必要的，可以中止后更新cef代码然后再rebuild
+## 当前版本与仓库
+1、修改分支 cef_modified 基于官方稳定分支 8127（Chromium 158.0.8127.108，89004482e），合并提交 3e877e835，构建说明提交 2231336cd，合并前备份分支 cef_modified_pre8127。
+2、本仓库（d:/GitHub/cef）只是带定制修改的源码备份，实际编译在另一套目录 E:/GitHub/CEF_SRC_BUILD/（automate、chromium_git、depot_tools），构建用的 cef 源码位于 chromium_git/chromium/src/cef。Mac 对应 /Users/lanxiang/Documents/GitHub/cef 与 /Users/lanxiang/CEF_BUILD/chromium_git/chromium/src/cef。
+3、只把官方文档指定的稳定分支合并到修改分支，不要合并 master（会不兼容）；分支选择、构建环境与工具链要求见 https://chromiumembedded.github.io/cef/branches_and_building。
+4、automate-git.py 的命令行行为可直接看源码 https://github.com/chromiumembedded/cef/raw/master/tools/automate/automate-git.py；GN 参数见 BUILD.gn 与 https://www.chromium.org/developers/gn-build-configuration/。
 
-## windows下稳定版本成功编译的步骤:（参考https://bitbucket.org/chromiumembedded/cef/wiki/AutomatedBuildSetup.md）
-1、按照https://bitbucket.org/chromiumembedded/cef/wiki/BranchesAndBuilding的说明选择分支并准备相应编译环境
-2、按照https://bitbucket.org/chromiumembedded/cef/wiki/MasterBuildQuickStart的1~5步建立编译目录结构，下载depot_tools与automate-git.py
-3、新建chromium_git\update.bat，内容如下
-  set GN_DEFINES=is_official_build=true chrome_pgo_phase=0 symbol_level=2
-  set GN_ARGUMENTS=--ide=vs2022 --sln=cef --filters=//cef/*
-  set GYP_MSVS_VERSION=2022
-  set CEF_ARCHIVE_FORMAT=tar.bz2
-  python ../automate/automate-git.py --download-dir=../chromium_git --depot-tools-dir=../depot_tools --x64-build --branch=8078 --no-distrib --no-build
-4、执行update.bat，将会更新depot_tools、chromium与cef源码并编译，时间会很长
-5、对cef源码修改后，新建chromium_git\rebuild.bat，内容如下（不更新、不删除out目录直接重新编译。dcheck_is_configurable用于开启dcheck并以记日志代替crash，只需要debug开启，所以分2次构建，每次gn定义不同。use_siso=false用于避免siso在windows SDK路径上的反斜杠转义问题）
-  set GN_ARGUMENTS=--ide=vs2022 --sln=cef --filters=//cef/*
-  set GYP_MSVS_VERSION=2022
-  set CEF_ARCHIVE_FORMAT=tar.bz2
+## Windows 下 8127 构建步骤
+1、按官方文档建立目录结构并下载 automate-git.py，之后新建 chromium_git/update.bat（首次下载/更新源码，不编译）：
   set GN_DEFINES=is_official_build=true chrome_pgo_phase=0 use_siso=false symbol_level=2 dcheck_is_configurable=true
-  python ../automate/automate-git.py --download-dir=../chromium_git --depot-tools-dir=../depot_tools --branch=8078 --no-distrib --no-update --force-build --x64-build --build-target="webagent websimple" --no-release-build
-  set GN_DEFINES=is_official_build=true chrome_pgo_phase=0 use_siso=false symbol_level=2
-  python ../automate/automate-git.py --download-dir=../chromium_git --depot-tools-dir=../depot_tools --branch=8078 --no-distrib --no-update --force-build --x64-build --build-target="webagent websimple" --no-debug-build
-6、编译都需要很长时间（8小时以上）与大量磁盘空间（x64-build情形，out目录主要生成了x64的debug与release版本[目录结构是所有版本的，实际只有2个目录有生成内容]，约150GB，带git源码与编译工具整个目录220GB空间，剩余磁盘至少300GB空间可能是必要的）
-7、上面的批处理都需要在命令行chromium_git目录为当前目录时执行
-8、第2步文档里的1~5步的下载与更新depot_tools的操作可以不执行，或者更新到chromium_git/depot_tools目录，我们在编译cef时没有使用文档说的这个目录的depot_tools，也没有配置到path环境变量里，会额外再下一份到chromium_git/depot_tools
-9、rebuild.bat后会在out目录下生成对应各版本的solution文件，但打开solution后编译还会重新编译，一般只有debug版本需要使用vc编译调试（很慢），可以另外建一个chromium_git\rebuild_release.bat，用于在vc编译debug过程中编译release版本
- set GN_DEFINES=is_official_build=true chrome_pgo_phase=0 use_siso=false symbol_level=2
- set GN_ARGUMENTS=--ide=vs2022 --sln=cef --filters=//cef/*
- set GYP_MSVS_VERSION=2022
- set CEF_ARCHIVE_FORMAT=tar.bz2
- python ../automate/automate-git.py --download-dir=../chromium_git --depot-tools-dir=../depot_tools --branch=8078 --no-distrib --no-update --force-build --no-debug-build --x64-build --build-target="webagent websimple"
-也可再建一个chromium_git\rebuild_debug.bat将--no-debug-build换成--no-release-build来专门编译debug版本（debug版本加上dcheck_is_configurable定义以开启dcheck并以记日志代替crash）
- set GN_DEFINES=is_official_build=true chrome_pgo_phase=0 use_siso=false symbol_level=2 dcheck_is_configurable=true
- set GN_ARGUMENTS=--ide=vs2022 --sln=cef --filters=//cef/*
- set GYP_MSVS_VERSION=2022
- set CEF_ARCHIVE_FORMAT=tar.bz2
- python ../automate/automate-git.py --download-dir=../chromium_git --depot-tools-dir=../depot_tools --branch=8078 --no-distrib --no-update --force-build --no-release-build --x64-build --build-target="webagent websimple"
-10、如果出现siso构建报错并且是windows SDK路径出现重复反斜杠转义问题，可以改bat里的宏定义使用ninja构建：
- set GN_DEFINES=is_official_build=true chrome_pgo_phase=0 use_siso=false symbol_level=2 dcheck_is_configurable=true
+  set GN_ARGUMENTS=--ide=vs2022 --sln=cef --filters=//cef/*
+  set GYP_MSVS_VERSION=2022
+  set CEF_ARCHIVE_FORMAT=tar.bz2
+  python ../automate/automate-git.py --download-dir=../chromium_git --depot-tools-dir=../depot_tools --x64-build --branch=8127 --no-distrib --no-build
+2、执行 update.bat 会更新 depot_tools、chromium 与 cef 源码，时间会很长。更新完成后需先覆盖定制 cef 并打好补丁（见"构建前必做"一节）。
+3、新建 chromium_git/rebuild.bat 分别构建 Debug 与 Release（不更新、不删除 out 目录直接重新编译）：
+  set GN_ARGUMENTS=--ide=vs2022 --sln=cef --filters=//cef/*
+  set GYP_MSVS_VERSION=2022
+  set CEF_ARCHIVE_FORMAT=tar.bz2
+  set NINJA_CORE_MULTIPLIER=0.5
+  set NINJA_CORE_ADDITION=0
 
-## MAC版本的构建方法与windows版本类似，也是按主干文档建立目录结构，然后按分支release版本使用automate-git.py来自动下载、更新与构建:
+  set GN_DEFINES=is_official_build=true chrome_pgo_phase=0 use_siso=false symbol_level=2 dcheck_is_configurable=true
+  python ../automate/automate-git.py --download-dir=../chromium_git --depot-tools-dir=../depot_tools --branch=8127 --no-distrib --no-update --force-build --x64-build --build-target="webagent websimple" --no-release-build
+
+  set GN_DEFINES=is_official_build=true chrome_pgo_phase=0 use_siso=false symbol_level=2
+  python ../automate/automate-git.py --download-dir=../chromium_git --depot-tools-dir=../depot_tools --branch=8127 --no-distrib --no-update --force-build --x64-build --build-target="webagent websimple" --no-debug-build
+4、dcheck_is_configurable 只在 Debug 开启（以记日志代替 crash），所以分两次构建、每次 GN 定义不同；use_siso=false 用于避免 siso 在 Windows SDK 路径上的反斜杠转义问题；NINJA_CORE_MULTIPLIER/ADDITION 控制 ninja 并行度。
+5、批处理都需在 chromium_git 为当前目录时执行。--no-update 不会重新 checkout cef 目录，定制源码不会被覆盖；也因此不会自动应用 Chromium 补丁，需要手动处理。
+6、编译需要 8 小时以上与大量磁盘空间：out 目录约 150GB，带源码与工具整个目录 220GB 以上，建议剩余空间 300GB。
+7、rebuild.bat 后 out 目录会生成各版本 solution 文件，用 VC 打开编译一般只有 Debug 版本需要（很慢），可另建 rebuild_release.bat 只构建 Release，把第一次的 --no-release-build 换成 --no-debug-build 即可。
+
+## Mac 构建（与 Windows 类似，按分支 release 版本下载与构建）
 [update.sh]:
 #!/bin/bash
 
@@ -60,7 +38,7 @@ export GN_ARGUMENTS="--filters=//cef/*"
 export CEF_ARCHIVE_FORMAT=tar.bz2
 export PATH=/Users/lanxiang/CEF_BUILD/depot_tools:$PATH
 alias python=python3
-python /Users/lanxiang/CEF_BUILD/automate/automate-git.py --download-dir=/Users/lanxiang/CEF_BUILD/chromium_git --depot-tools-dir=/Users/lanxiang/CEF_BUILD/depot_tools --arm64-build --branch=8078 --no-distrib --no-build
+python /Users/lanxiang/CEF_BUILD/automate/automate-git.py --download-dir=/Users/lanxiang/CEF_BUILD/chromium_git --depot-tools-dir=/Users/lanxiang/CEF_BUILD/depot_tools --arm64-build --branch=8127 --no-distrib --no-build
 
 [rebuild.sh]:
 #!/bin/bash
@@ -71,210 +49,41 @@ export NINJA_CORE_MULTIPLIER=0.5
 export NINJA_CORE_ADDITION=0
 export PATH=/Users/lanxiang/CEF_BUILD/depot_tools:$PATH
 alias python=python3
-export GN_DEFINES="is_official_build=true chrome_pgo_phase=0 symbol_level=2 dcheck_is_configurable=true"
-python /Users/lanxiang/CEF_BUILD/automate/automate-git.py --download-dir=/Users/lanxiang/CEF_BUILD/chromium_git --depot-tools-dir=/Users/lanxiang/CEF_BUILD/depot_tools --branch=8078 --no-distrib --no-update --force-build --arm64-build --build-target="webagent websimple" --no-release-build
-export GN_DEFINES="is_official_build=true chrome_pgo_phase=0 symbol_level=2"
-python /Users/lanxiang/CEF_BUILD/automate/automate-git.py --download-dir=/Users/lanxiang/CEF_BUILD/chromium_git --depot-tools-dir=/Users/lanxiang/CEF_BUILD/depot_tools --branch=8078 --no-distrib --no-update --force-build --arm64-build --build-target="webagent websimple" --no-debug-build
+export GN_DEFINES="is_official_build=true chrome_pgo_phase=0 use_siso=false symbol_level=2 dcheck_is_configurable=true"
+python /Users/lanxiang/CEF_BUILD/automate/automate-git.py --download-dir=/Users/lanxiang/CEF_BUILD/chromium_git --depot-tools-dir=/Users/lanxiang/CEF_BUILD/depot_tools --branch=8127 --no-distrib --no-update --force-build --arm64-build --build-target="webagent websimple" --no-release-build
+export GN_DEFINES="is_official_build=true chrome_pgo_phase=0 use_siso=false symbol_level=2"
+python /Users/lanxiang/CEF_BUILD/automate/automate-git.py --download-dir=/Users/lanxiang/CEF_BUILD/chromium_git --depot-tools-dir=/Users/lanxiang/CEF_BUILD/depot_tools --branch=8127 --no-distrib --no-update --force-build --arm64-build --build-target="webagent websimple" --no-debug-build
 
-## 实测运行时依赖的文件:
-1、locales目录
-2、snapshot_blob.bin与v8_context_snapshot.bin
-3、icudtl.dat
-4、resources.pak、chrome_100_percent.pak、chrome_200_percent.pak、headless_command_resources.pak
-5、libcef.dll与chrome_elf.dll
-6、支持WebGL需要d3dcompiler_47.dll、libEGL.dll、libGLESv2.dll、vk_swiftshader.dll、VkICD_mock_icd.dll、VkLayer_khronos_validation.dll、vulkan-1.dll
-7、运行时库dbgcore.dll、dbghelp.dll、msdia140.dll、msvcp140.dll、vccorlib140.dll、vcruntime140.dll、vcruntime140_1.dll
-8、保险一些的依赖文件包括locales目录、*.bin、icudtl.dat、*.pak与*.dll，也可以带上所有exe文件
+## 运行时依赖与启动参数
+1、发布需要的运行时文件：locales 目录、*.bin（snapshot_blob.bin、v8_context_snapshot.bin）、icudtl.dat、*.pak（resources.pak、chrome_100_percent.pak、chrome_200_percent.pak、headless_command_resources.pak）、libcef.dll、chrome_elf.dll；WebGL 另需 d3dcompiler_47.dll、libEGL.dll、libGLESv2.dll、vk_swiftshader.dll、VkICD_mock_icd.dll、VkLayer_khronos_validation.dll、vulkan-1.dll；运行库 dbgcore.dll、dbghelp.dll、msdia140.dll、msvcp140.dll、vccorlib140.dll、vcruntime140.dll、vcruntime140_1.dll。保险起见可带所有 exe 文件。
+2、webagent 启动示例：
+  cefclient --no-sandbox --no-proxy-server --disable-features=ServiceWorker --url=http://localhost:8080/agent.html --projectidentity=aiclaw
+  需要 CDP 调试再加 --remote-debugging-port=9228 --remote-allow-origins=*。
 
-## 开发版本编译方法：
-1、按照https://bitbucket.org/chromiumembedded/cef/wiki/BranchesAndBuilding的说明选择分支并准备相应编译环境
-2、按照https://bitbucket.org/chromiumembedded/cef/wiki/MasterBuildQuickStart的1~5步建立编译目录结构，下载automate-git.py
-3、新建chromium_git\update.bat，内容如下
-  set GN_DEFINES=is_official_build=true chrome_pgo_phase=0 symbol_level=2
-  set GN_ARGUMENTS=--ide=vs2022 --sln=cef --filters=//cef/*
-  set GYP_MSVS_VERSION=2022
-  set CEF_ARCHIVE_FORMAT=tar.bz2
-  python ../automate/automate-git.py --download-dir=../chromium_git --depot-tools-dir=../depot_tools --branch=8078 --no-distrib --x64-build --build-target="webagent websimple"
-4、执行update.bat，将会更新depot_tools、chromium与cef源码并编译，时间会很长
-5、后续构建需要将depot_tools目录加到path环境变量里，之后按官方文档7~9操作即可。为避免分步操作，可写成一个批处理完成所有工作，6~8分别是不同类型构建的批处理
-6、创建批处理chromium_git\rebuild.bat，分别构建64位Debug与Release版本(注意：这里cef源码又会拷一份在chromium源码目录里面，所以我们同步cef的修改时要同步到这里才对)
- @echo off
- path=%path%;E:\GitHub\CEF_Src_Build\chromium_git\depot_tools
- set GN_DEFINES=is_component_build=true chrome_pgo_phase=0 use_siso=false symbol_level=2 dcheck_is_configurable=true
- set GN_ARGUMENTS=--ide=vs2022 --sln=cef --filters=//cef/*
- cd chromium\src\cef
- call cef_create_projects.bat
- cd ..
- autoninja -C out\Debug_GN_x64 cef
- set GN_DEFINES=is_component_build=true chrome_pgo_phase=0 use_siso=false symbol_level=2
- cd cef
- call cef_create_projects.bat
- cd ..
- autoninja -C out\Release_GN_x64 cef
-7、创建chromium_git\rebuild_debug.bat
- @echo off
- path=%path%;E:\GitHub\CEF_Src_Build\chromium_git\depot_tools
- set GN_DEFINES=is_component_build=true chrome_pgo_phase=0 use_siso=false symbol_level=2 dcheck_is_configurable=true
- set GN_ARGUMENTS=--ide=vs2022 --sln=cef --filters=//cef/*
- cd chromium\src\cef
- call cef_create_projects.bat
- cd ..
- autoninja -C out\Debug_GN_x64 cef
-8、创建chromium_git\rebuild_release.bat
- @echo off
- path=%path%;E:\GitHub\CEF_Src_Build\chromium_git\depot_tools
- set GN_DEFINES=is_component_build=true chrome_pgo_phase=0 use_siso=false symbol_level=2
- set GN_ARGUMENTS=--ide=vs2022 --sln=cef --filters=//cef/*
- cd chromium\src\cef
- call cef_create_projects.bat
- cd ..
- autoninja -C out\Release_GN_x64 cef
+## 构建前必做：覆盖定制 cef 与应用 Chromium 补丁
+1、update/rebuild 用 --no-update 时，automate-git.py 不会覆盖 chromium/src/cef，也不会应用 patch/patch.cfg 的补丁（首次 update 只应用了 runhooks 补丁）。因此重新同步构建树后需要：
+  （1）把本仓库相对 upstream/8127 的定制文件（本次 334 个，含 myapp/、BUILD.gn、tools/gn_args.py、patch/patch.cfg 与本地 patch 文件）复制到 chromium_git/chromium/src/cef，使两处共有文件内容一致；
+  （2）在 chromium/src/cef 执行 python tools/patcher.py，按 patch/patch.cfg 把补丁打到 chromium/src（补丁用 git apply -p0 --ignore-whitespace，已应用的自动跳过）；
+  （3）验证幂等：重复运行 patcher.py 应全部显示 already applied，或对全部补丁做 git apply -p0 --ignore-whitespace --reverse --check 应通过。
+2、当前 8127 状态：patch.cfg 共 119 条，118 条应用成功、runhooks 已应用（build/vs_toolchain.py 与 build/toolchain/win/setup_toolchain.py 的 GYP_MSVS_OVERRIDE_PATH/GYP_MSVS_VERSION 适配），0 失败；唯一 whitespace 警告来自上游补丁本身。
+3、补丁上下文漂移时：手动把改动合入 chromium/src 对应文件 → 在 chromium/src 根执行 git diff --no-prefix --relative --full-index -- <patch 涉及的文件清单> 重新生成 patch（与 tools/patch_updater.py 的再生成命令一致，输出 LF 行尾）→ reverse-check 通过 → 同步回本仓库与构建树两处 → 重新构建。
+4、patch/patch.cfg 与 patch/patches/*.patch 属 CEF 官方对 Chromium 的补丁机制（由官方 patch_updater 处理），升级时随官方分支整体更新；本地只保留一条定制条目 fix_tab_model_is_selected_no_tab_guard（TabModel::IsSelected 的 kNoTab 防护）。
 
-------------
+## 本地定制清单
+1、myapp/ 是 webagent/websimple 目标与源码；BUILD.gn 的相关目标、tools/gn_args.py、libcef 若干源文件的定制由 myapp/patch/*.patch（9 个）与 apply_cef_custom_patches.py 的 OnBeforeResourceResponse 专用逻辑管理，见 README_patches.txt。
+2、8127 官方尚未包含 OnBeforeResourceResponse API，专用逻辑仍需保留；官方合入后再按 README_patches.txt 的升级工作流清理（删除 6 个相关 patch 与专用逻辑）。
+3、issue 草稿：issue_new_tab_check_crash.md 对应 chrome_browser_browser.patch 的防护①与 fix_tab_model_is_selected_no_tab_guard.patch，issue_ceftests_null_browser_crash.md 对应 patch 08 的 null browser 守卫；修复被采纳或不再需要时同步删除草稿与对应 patch。
+4、升级后按 README_patches.txt 的 apply → regenerate 流程刷新 myapp/patch 行号；当前其中 7 个 patch 的 reverse-check 失败是既有状态（8127 合并前后一致），不是合并引入。
 
-命令行参数：
-cefclient --no-sandbox --no-proxy-server --disable-features=ServiceWorker --url=http://localhost:8080/agent.html --projectidentity=aiclaw
+## 合并稳定分支注意事项
+1、合并前建备份分支；三方差异里只有本仓库相对旧官方分支的定制文件集合需要保留，其余冲突取上游（官方 patch/patches/*.patch 与版本号、构建配置随 Chromium 升级全量再生成，本地侧通常是经旧分支合并带入的官方更新）。
+2、8127 合并（3e877e835）实际处理：42 个无本地定制的冲突取 upstream/8127；8 个 myapp/cefclient/browser/osr_* 副本在 rename/delete 冲突中保留本地版本（上游删除了 tests/cefclient 旧位置并把 OSR 渲染实现迁到 tests/shared/browser）；BUILD.gn 3 个冲突块取上游、myapp 目标保留；patch.cfg 的本地条目自动合并保留。
+3、验证：合并结果相对 upstream/<branch> 的差异文件集合应恰好等于本地定制集合（本次 334 个文件，0 删除）；检查无冲突标记、git diff --check、补丁应用与幂等性，最后做构建验证。
 
-支持CDP调试再加下面命令行参数：（端口可调，chromium默认CDP端口是9222）
---remote-debugging-port=9228 --remote-allow-origins=*
+## SDK 与工具链
+1、Chromium 158（8127）仍硬性要求 Win11 SDK 10.0.28000.0：build/vs_toolchain.py:63 与 build/toolchain/win/setup_toolchain.py:24 的 SDK_VERSION、build/config/win/BUILD.gn 的 NTDDI_WIN11_BR、base/win/windows_version.cc 的检查。不要为图省事把 SDK_VERSION 降到 10.0.26100.0，NTDDI_WIN11_BR 未定义会导致 NTDDI_VERSION 展开为 0 并编译失败。
+2、本机通过安装 VS2026 Build Tools（MSVC v145 + Windows 11 SDK 10.0.28000.0）解决：SDK 装在整机 Windows Kits 目录，两处 SDK_VERSION 保持上游原值，rebuild.bat 的 GYP_MSVS_VERSION=2022 继续锁定 VS2022 编译器即可。若以后做 gclient sync，runhooks 补丁带来的两处工具链适配会被还原，需重打。
 
-根据本地 CEF 8037 源码（cef/tests/shared/common/client_switches.{h,cc} + tests/cefclient/browser/views_window.cc）整理。这些是 cefclient 自己的开关（与 CEF/Chromium 内部开关区分开），且只在 Views 模式下（默认或显式 --use-views）才生效；native 窗口模式（--use-native）下不显示这些 Views 菜单/工具栏。
-
-菜单相关
-参数	作用
---hide-top-menu	不显示顶部菜单栏（File / Tests 菜单）。Mac 本来就没顶部菜单，此开关只对 Windows/Linux 生效。views_window.cc:1274
---hide-controls	隐藏整个控件区（含菜单 + 工具栏 + overlay 控件），只留纯 browser view。with_controls_=false。root_window.cc:19
---hide-overlays	配合 --hide-frame 使用时，不显示 overlay 控件（自定义窗口控件层）。views_window.cc:1232
-工具栏相关
-参数	作用
---show-chrome-toolbar[=location|none]	控制 Chrome 风格工具栏类型。不带值 = NORMAL（完整工具栏含导航按钮+地址栏）；=location 仅地址栏；=none 无工具栏。在 alloy 风格或 hide_toolbar 条件下强制为 NONE。views_window.cc:1264 CalculateChromeToolbarType 117:131
---hide-frame	隐藏窗口边框（frameless）。与 --hide-top-menu 同时使用（且有 controls 时）在 Windows 上启用自定义 titlebar。views_window.cc:1240,1248
---show-window-buttons	frameless 时仍显示窗口按钮（最小化/关闭等）。views_window.cc:1234,1253
---use-bottom-controls	把控件区（菜单/工具栏）放到底部。views_window.cc:1269
---use-alloy-style	整体切到 Alloy 风格 → 工具栏强制 NONE（非 Chrome 风格）。views_window.cc:122
---use-chrome-style-window	显式覆盖 alloy，使用 Chrome 风格窗口（与 --use-alloy-style 互斥）。views_window.cc:1222
---hide-chrome-bubbles	隐藏 Chrome 风格的气泡（info bubble）。
---show-overlay-browser	使用 overlay 浏览器布局（影响工具栏布局计算）。views_window.cc:158
-几个组合效果（来自 views_window.cc:1226:1285）
-with_controls_ = is_normal_type && WithControls()    # 默认 true，--hide-controls 关掉
-hide_frame     = --hide-frame && is_normal_type
-show_overlays  = hide_frame && !with_controls_ && !--hide-overlays
-hide_toolbar   = !show_overlays && !with_controls_   # 无控件区时工具栏一并隐藏
-典型组合：
-默认：菜单栏 + Chrome 工具栏（NORMAL）全显示
---hide-controls：菜单、工具栏、overlay 全无
---hide-frame --hide-top-menu（Windows）：frameless + 自定义 titlebar + Chrome 工具栏
---hide-frame --hide-controls：frameless + 全无控件（纯网页）
---show-chrome-toolbar=location：只显示地址栏，无导航按钮
---use-alloy-style：无 Chrome 工具栏（Alloy 风格由应用自己画 UI）
-注意
-这些开关只影响 cefclient 的 Views 窗口；OSR 模式（--off-screen-rendering-enabled）或 native 模式（--use-native）不适用。
-CEF/Chromium 自带的 --hide-toolbar、--no-proxy-server 等是 Chromium 开关，不在这个文件里；要查那些得看 cef/libcef/common/cef_switches.cc 和 chrome/common/chrome_switches.cc。
-完整列表见本地 cef/tests/shared/common/client_switches.cc，共 55 个开关（不是全部都和菜单/工具栏相关）。
-
-Mac相应路径：
-/Users/lanxiang/Documents/GitHub/cef
-/Users/lanxiang/CEF_BUILD/chromium_git/chromium/src/cef
-
-================ 8078 迁移记录（2026-10-25 merge 完成，待构建验证） ================
-merge upstream/8078（Chromium 156.0.8078.48，4fa4ab516）到 cef_modified，merge commit 6f737c884，备份分支 cef_modified_pre8078。冲突解决摘要：
-- 版本号文件（CHROMIUM_BUILD_COMPATIBILITY.txt、cef_paths2.gypi）与全部 20 个 patch/patches/*.patch 冲突均取上游版：上游因 Chromium 156 升级全量再生成 patch；其中 mac_print_preview_modal、viz_capture_3826 为 add/add（我方此前 cherry-pick 的上游修复落盘版，与上游正式版同源）。
-- chrome_browser_browser.patch 的 GetIndexOfTab 防护（8037 新标签页 CHECK 崩溃修复①）已被上游收录（短注释版），取上游无损；防护② fix_tab_model_is_selected_no_tab_guard.patch 独立文件无冲突保留。
-- chrome_runtime_views.patch 的 is_normal_browser guard（WebUI toolbar 修复）在 Chromium 156 已失效：上游移除了 kWebUIToolbarProcessOverheadExperiment / WebUIToolbarWebView 创建逻辑，该 hunk 无对象可改，未回放。fix_webui_toolbar_only_for_normal_browser.patch 与 issue_webui_toolbar_popup_hosts.md 草稿已删除（2026-10-25）。#4225 为本人报告的官方跟踪单，无需自行关闭：已于 2026-10-25 在 issue 下评论告知 Chromium 156 已移除相关代码，由维护者决定关闭。
-- osr_accessibility 4 文件（helper.cc/h、node.h、node_mac.mm）rename/rename 冲突：上游移到 tests/shared/browser 且有内容修复（新增析构、Reset() 重入安全、mac lifetime fix #3595），myapp/cefclient/browser 副本已同步上游内容并把 include 改写为 myapp 路径；tests/cefclient 旧位置删除，tests/shared 新位置取上游。node.cc/node_win.cc 由 git 自动 rename 合并，仅 include 路径与 FAR* 风格差异，无需处理。
-- osr_renderer.h 跟随上游删除（我方仅注释漂移，mac 已由 OsrRendererMetal 替代）；osr_renderer_settings.h、osr_display_unittest.cc 取上游（我方改动均为上游提交的 patch-id 相同 cherry-pick）。
-- 8078 的 60 个上游提交中 23 个此前已 cherry-pick（patch-id 相同，merge 自动消解），实际新内容 37 个（Chromium 156 版本升级三连 + osr 重构 + 若干修复）。
-- PR #4289（OnBeforeResourceResponse）全部改动在 myapp/patch/，与上游零交集，不受 merge 影响。
-- devtools_ai_assistance_skills.patch 已被上游采纳并删除（2026-10-25，构建时 patch does not apply 发现）：devtools-frontend 上游提交 1e7b645280 "[ai_assistance] Propagate generated skill JS files to bundle action"（对应 chromium issue 555144010）已包含等价且更完整的实现（public_inputs 还含 .skill.d.ts），patch 文件与 patch.cfg 条目均已删除。
-待构建验证事项：
-- osr win 渲染结构变化（D3D11 结构对齐 Metal/EGL、osr_renderer.cc 删除、external begin frame）可能影响 myapp 的 osr 代码，构建时需适配。
-- Chromium 154→156 的 Win11 SDK 版本要求需重新确认（8037 时要求 10.0.28000.0，见下方 8037 SDK_VERSION 坑）。
-- libcef API 在 154→156 间可能有变化（8078 含 15600 API tag），myapp 编译错误属预期迁移工作。
-
-================ 8037 迁移状态（2026-09-26 完成） ================
-8037（Chromium 154.0.8037.58，e72305f54）迁移记录：
-- fix_webui_toolbar_only_for_normal_browser.patch：仍需要，已手动合入 toolbar_view.cc。注意 8037 上下文漂移：构造参数由 browser_->command_controller() 变为 chrome::BrowserCommandController::From(browser_)，合入时已适配。
-- 2026-09-26 补充：Mac arm64 首次构建又发现一处漂移——ToolbarView 的 browser_ 成员类型已是 BrowserWindowInterface*，browser_->type() 不存在，改为 browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL（与上游 browser_window_features.cc 守卫写法一致）。已按流程重新生成 chrome_runtime_views.patch（git diff --no-prefix --relative --full-index，reverse-check 幂等验证通过）并同步构建树与备份仓库（Mac 路径：/Users/lanxiang/CEF_BUILD/chromium_git/chromium/src/cef 与 /Users/lanxiang/Documents/GitHub/cef）两处。
-
-================ 8037 新标签页 CHECK 崩溃修复（2026-09-26，改 chrome_browser_browser.patch） ================
-现象：chrome 风格窗口点击"+"新开标签页时 debug 版窗口卡死（实为 SIGILL），崩溃报告在 ~/Library/Logs/DiagnosticReports/webagent-*.ips。
-根因（四因叠加）：
-1. CEF 的 ChromeBrowserDelegate::OnWebContentsCreated 在 WebContents 创建时（插表前）就 SetDelegate（chrome_browser_delegate.cc，为接收初始导航的 LoadingStateChanged）。
-2. 上游 NavigateImpl 中 LoadURLWithParams（browser_navigator.cc:929）先于 AddTab（:994）执行，同步触发 loading 通知。
-3. 原 CEF 补丁在 BrowserUiController::ScheduleUIUpdate 的防护只判 GetActiveWebContents() 非空——第二张表起失效。
-4. 上游 b505afe3b7dbc（M154，2026-08-04）移除 OnTabChangedAt 的索引参数后，ToEvent→GetTabStates→TabModel::IsSelected() 无 kNoTab 防护，IsTabSelected(-1) 的 CHECK(ContainsIndex) 崩溃。
-修复：双层防护（①+②）：
-①（源头拦截，并入 chrome_browser_browser.patch）：把 browser_ui_controller.cc 该处防护改为 tab_strip_model_->GetIndexOfTab(tab) != TabStripModel::kNoTab（tab 真正在 model 中才通知）。UpdateWindowForLoadingStateChanged 只对 active tab 生效，无需防护。
-②（底层兜底，独立 patch）：新增 cef/patch/patches/fix_tab_model_is_selected_no_tab_guard.patch（tab_model.cc IsSelected 加 kNoTab 判空返回 false，与 IsActivated 的防护模式一致），并在 patch.cfg 注册（位于 chrome_browser_browser 条目之后）。②防御未来上游在 ScheduleUIUpdate 新增其他同步通知分支绕过①的情况。
-流程：改工作区 → git diff --no-prefix --relative --full-index -- <18 个文件清单> 重新生成 chrome_browser_browser.patch → reverse-check 幂等验证通过 → 同步构建树与备份仓库两处。修复属 CEF patch 层，官方 CEF 8037 分支同样存在此问题（上游 b505afe3b7dbc + CEF 提前 SetDelegate 叠加），值得反馈给 CEF 社区。
-
-================ OnBeforeResourceResponse mime 同步修复 + PR 移植（2026-09-27，改 myapp patch 02 + 新增 06/07/08） ================
-背景：CEF 官方要求为 OnBeforeResourceResponse 功能 PR 补单元测试。测试设计为：样式表以 text/plain 提供，回调中改写 Content-Type 为 text/css，页面 JS 用 getComputedStyle 验证修改生效。审查发现实现缺口：override headers 替换 response head 的 headers 后，head->mime_type/charset 不更新（Blink 的 CSS MIME 检查读 head->mime_type），导致 Content-Type 修改对渲染不可见。
-修复：新增 net_service::UpdateResponseHeadMimeType(head)（net_service_util.{h,cc}），在所有 override headers 应用点重算 mime/charset：
-1. stream_reader_url_loader.cc ContinueWithResponseHeaders（客户端 handler 路径，AddResource/GetResourceHandler 响应）
-2. proxy_url_loader_factory.cc ContinueResponseOrRedirect（current_response_ 存在时直接替换的路径）
-（原第 3 点 OnReceiveResponse/OnReceiveRedirect 重算 + current_headers_from_override_ 标志已在 2026-10-22 第三轮评审中删除，见下方记录。）
-测试：tests/ceftests/resource_request_handler_unittest.cc 新增 BeforeResourceResponseTest 两个用例（NoModify/ModifyHeaders）。
-patch 变化：02 重新生成（含 mime 修复）；新增 06-net_service_util.patch、07-stream_reader_url_loader.patch、08-resource_request_handler_unittest.patch；已同步备份仓库。
-PR：worktree /Users/lanxiang/Documents/GitHub/cefpr/cef 分支 on-before-resource-response（基于 upstream/master 31eb5ac02，单 commit，最新哈希见下方升级备忘第 3 条），推送需本人凭据。
-本地验证（8037 构建，在 /Users/lanxiang/CEF_BUILD 下）：./rebuild_tests.sh 构建并运行；只跑不构建用
-./rebuild_tests.sh RUN_ONLY 'ResourceRequestHandlerTest.BeforeResourceResponse*'
-
----- 2026-10-22 第三轮评审（P2-1/P2-2/P2-3）修复，改 patch 01/02/08 + 新增 09 ----
-1. proxy_url_loader_factory.cc：删除 current_headers_from_override_ 标志及 OnReceiveResponse/OnReceiveRedirect 中的 UpdateResponseHeadMimeType。网络路径下 override headers 经 OnHeadersReceived 交还 network loader，由 loader 做 MIME 嗅探并生成 head；仅 current_response_ 已存在（late override）时才直接替换 headers 并重算 mime/charset。
-2. response_impl.{h,cc}：GetResponseHeaders(bool default_mime_type = true)，mime 为空时只在 default_mime_type 为 true 时补 text/html（新增 09-response_impl.patch）。
-3. resource_request_handler_wrapper.cc：回调前后的 original/modified 快照都用 GetResponseHeaders(false)，两边序列化一致，避免无 Content-Type 的响应被误判为已修改；SetMimeType("") 时用 erase_if + EqualsCaseInsensitiveASCII 删 Content-Type（HTTP/2 头名为小写）；mime 字段未改但 header map 已无 Content-Type 时清空 mime/charset 字段，防止序列化时重新生成该头。
-4. 测试新增：BeforeResourceResponseRemoveContentType、BeforeResourceResponseClearMime；Network fixture 装 CefCookieAccessFilter 统计 CanSaveCookie（COOKIE_REMOVE 期望 0、COOKIE_ADD 期望 1）；新增 SNIFF_PNG（text/plain 返回 PNG，回调只加无关头，document.contentType 应为 image/png）。
-   补充（对照评审原文补齐 P2-3）：自定义 handler 路径 CookieRemove/CookieAdd（document.cookie 验证持久化）；ModifyCharset（UTF-8 的 é 改 iso-8859-1 后 XHR 解码为 195,169，并校验 OnResourceResponse 的 charset/Content-Type）；NetworkCacheHit（max-age 资源 fetch 两次，服务器只收 1 次、回调 2 次、两次均为 text/css）。注意：HTTP 缓存命中仍经 OnHeadersReceived，此用例不覆盖 current_response_ 已存在的 late 分支。网络 cookie 用例按模式区分 cookie 名，避免顺序依赖。共 15 个 BeforeResourceResponse* 用例全部通过。
-   教训：构建树中 libcef 源文件哪怕只改格式也会触发 libcef 重链接（ninja 只看时间戳）。
-5. 全量回归：2010 个用例，2005 通过、1 跳过、4 失败（ViewsWindowTest 三个 *Fullscreen* + AxViewportCollapseTest.ZoomedCollapse），单独重跑稳定失败；它们不建浏览器或不涉及资源响应，判定为 macOS 26.3.1 环境下的全屏/窗口尺寸问题，与本改动无关。
-6. 格式：CEF 目录下没有 .clang-format，要用 chromium src 根的样式文件：
-   buildtools/mac_arm64-format/clang-format --style=file:<chromium src>/.clang-format --lines=... <file>
-   （不指定样式文件会读到非 Chromium 风格，出现 `const auto &x` 这种右对齐写法。）
-7. PR 描述中关于 MIME 的那句需改为（本人在 GitHub 上修改）：override headers 经 OnHeadersReceived 交还 network loader，由 loader 推导最终 mime/charset（含嗅探）；override 作用于已收到的响应时按最终 headers 重算。
-
-【升级备忘——官方合入后清理本地 patch】当 CEF 官方把 OnBeforeResourceResponse 合入 master 并在后续分支转正（added=next → 正式 API 号）后，升级到含此 API 的分支时：
-1、删除 myapp/patch/ 下六个 patch：01-resource_request_handler_wrapper、02-proxy_url_loader_factory、06-net_service_util、07-stream_reader_url_loader、08-resource_request_handler_unittest、09-response_impl（功能已在官方代码）。注意 08 中 RedirectResponseTest 的 null browser 守卫不属于 PR，若官方未修需单独保留。
-2、apply_cef_custom_patches.py 中 OnBeforeResourceResponse 相关的 bespoke 逻辑（header 声明插入 + API 版本号生成）一并移除。
-3、PR 进度：chromiumembedded/cef #4289（fork 分支 on-before-resource-response，最新 commit 3ab568204，2026-10-22 amend 自 035dc2aa3，需本人 force push）。评审第一轮 5 条意见（1×P1 + 4×P2）已全部修复，本地回归 175 + 538 测试全绿；第三轮 P2-1/P2-2/P2-3 已修复（见上方 2026-10-22 记录）。合并后删除 worktree /Users/lanxiang/Documents/GitHub/cefpr（git worktree remove cef 后 rm -rf cefpr 目录，内含 llvm-build/sandbox 符号链接，只删链接不动真实文件）与本地分支 on-before-resource-response。
-
-issue 草稿管理（2026-10-02）：备份仓库（d:/GitHub/cef 与 Mac 的 /Users/lanxiang/Documents/GitHub/cef）根目录只保留仍存在问题的 issue 草稿，无编号命名，与本地 patch 对应关系如下，修复被 CEF 采纳或不再需要时同步删除草稿与对应 patch：
-- issue_new_tab_check_crash.md ↔ chrome_browser_browser.patch 的防护① + fix_tab_model_is_selected_no_tab_guard.patch（②）
-- issue_ceftests_null_browser_crash.md ↔ patch 08 中 RedirectResponseTest 的 null browser 判空守卫
-已撤回的（tab_search 悬垂指针）与已转 PR 跟踪的（OnBeforeResourceResponse → #4289）草稿已删除，PR 状态见上面备忘。webui toolbar 草稿与 patch 也已删除（2026-10-25：Chromium 156 移除了 WebUI toolbar 实验代码，修复无合入目标，#4225 已评论，对应草稿 issue_webui_toolbar_popup_hosts.md 与 fix_webui_toolbar_only_for_normal_browser.patch）。
-
-8037 的 patch 更新流程（下次升级可参考）：
-1、把 cef/patch/patches/chrome_runtime_views.patch 以 git apply -p0 --ignore-whitespace 应用到 chromium src（需先做 CRLF 转 LF 归一化，与 cef/tools/git_util.py 行为一致；patcher 构建时对已应用的 patch 会自动跳过，幂等）。
-2、手动合入 fix_webui_toolbar_only_for_normal_browser.patch（d:/GitHub/cef/patch/patches/，仅手动合入用，注意适配上下文漂移）。（2026-10-25 起废弃：Chromium 156 已移除 WebUI toolbar 实验代码，该 patch 已删除，此步跳过。）
-3、在 chromium src 根用 git diff --no-prefix --relative --full-index -- <patch 涉及的文件清单> 重新生成 chrome_runtime_views.patch（与 cef/tools/patch_updater.py 的再生成命令一致，输出 LF 行尾），同步回 e: 构建树与 d:/GitHub/cef 两处。
-4、验证：git apply -p0 --ignore-whitespace --reverse --check 必须通过（幂等性）；新旧 patch 对比确认差异仅为本次合入内容与行号平移。
-5、重新构建。
-
-================ 8037 SDK_VERSION 坑（2026-09-26 最终结论：必须装 28000 SDK） ================
-现象：gn gen（cef_create_projects / gclient_hook.py）报
-  Exception: Path "C:\Program Files (x86)\Windows Kits\10\include\10.0.28000.0\um" from
-  environment variable "include" does not exist.
-根因：8037（Chromium 154）上游按 depot_tools 打包的 VS2026 + Win11 SDK 10.0.28000.0 配置：
-  build/vs_toolchain.py:63                SDK_VERSION = '10.0.28000.0'
-  build/toolchain/win/setup_toolchain.py  SDK_VERSION = '10.0.28000.0'
-  build/config/win/BUILD.gn:308           NTDDI_VERSION=NTDDI_WIN11_BR
-setup_toolchain.py 会把 SDK_VERSION 显式传给 vcvarsall.bat。本机 VS 2022 Community 原本只装了
-26100 及更早 SDK。
-曾尝试把两处 SDK_VERSION 改成 10.0.26100.0，gn gen 能过，但编译立即失败：
-  fileapi.h(1081,10): error: unknown type name 'FILE_INFO_BY_HANDLE_CLASS'
-因为 NTDDI_WIN11_BR 只在 28000 SDK 的 sdkddkver.h 中定义（26100 最高 NTDDI_WIN11_GE），宏未定义
-导致 NTDDI_VERSION 展开为 0，minwinbase.h 里该枚举的 NTDDI_VERSION 守卫不通过。
-且 base/win/windows_version.cc:30 有硬性检查：
-  #if !defined(NTDDI_WIN11_BR) #error Windows 10.0.28000.0 SDK or higher required. #endif
-→ M154 硬性要求 SDK >= 10.0.28000.0，绕不过去（改宏是无底洞，源码还有按 NTDDI_WIN11_BR 条件
-  编译的新 API 依赖）。
-最终修复：不动 VS2022 组件，安装 VS2026 Build Tools（勾选 MSVC v145 + "Windows 11 SDK
-(10.0.28000.0)"，Win11 26H2）。装好后两处 SDK_VERSION 保持上游原值 28000.0 不改（已还原），
-构建配置也不用改（bat 的 GYP_MSVS_VERSION=2022 会继续锁定 VS2022 实例：SDK 装到整机共享的
-Windows Kits 目录，VS2022 编译器直接用 28000 SDK 头/库），直接重新构建即可。
-若编译期再报 MSVC 14.38 头文件版本类错误，可把 bat 改为 set GYP_MSVS_VERSION=2026（可再加
-set GYP_MSVS_OVERRIDE_PATH=<VS2026 BuildTools 安装路径>），用 VS2026 的 VC145 工具集彻底对齐
-上游打包工具链（8037 的 MSVS_VERSIONS 本就注册 '2026'→18.0）。
-注意：若以后做了 gclient sync，vs_toolchain.py / setup_toolchain.py 里既有的本地修改（GYP_MSVS_
-OVERRIDE_PATH 不拷 DLL、GYP_MSVS_VERSION 直返等）会被还原，需重打；SDK_VERSION 值本身保持上游
-即可，无需再改。
+## 构建前已知风险（8127 待验证）
+1、上游 8127 把 OSR 渲染实现迁到 tests/shared/browser/osr_renderer_d3d11_win.*、osr_renderer_gl_linux.* 等新文件，并重写了 tests/cefclient 相关代码；保留的 8 个 myapp/cefclient/browser/osr_* 仍是 8078 时代实现，构建 webagent/websimple 时若报 OSR 结构或 libcef API 错，需按新结构适配 myapp 的源清单与代码。
+2、Chromium 156→158 之间的 libcef API 变化可能导致 myapp 编译错误，属预期迁移工作。

@@ -1,8 +1,8 @@
 diff --git a/libcef/browser/net_service/proxy_url_loader_factory.cc b/libcef/browser/net_service/proxy_url_loader_factory.cc
-index b8207e0bc..eab8a4eb8 100644
+index 13386d45d..7bbf32750 100644
 --- a/libcef/browser/net_service/proxy_url_loader_factory.cc
 +++ b/libcef/browser/net_service/proxy_url_loader_factory.cc
-@@ -673,7 +673,10 @@ void InterceptedRequest::OnReceiveResponse(
+@@ -683,7 +683,10 @@ void InterceptedRequest::OnReceiveResponse(
    // is not called.
    if (current_request_uses_header_client_ && current_headers_) {
      // Use the headers we got from OnHeadersReceived as that'll contain
@@ -14,7 +14,7 @@ index b8207e0bc..eab8a4eb8 100644
      current_response_->headers = current_headers_;
      current_headers_ = nullptr;
      ContinueToResponseStarted(net::OK);
-@@ -701,7 +704,8 @@ void InterceptedRequest::OnReceiveRedirect(
+@@ -711,7 +714,8 @@ void InterceptedRequest::OnReceiveRedirect(
    // OnHeadersReceived is not called.
    if (current_request_uses_header_client_ && current_headers_) {
      // Use the headers we got from OnHeadersReceived as that'll contain
@@ -24,7 +24,7 @@ index b8207e0bc..eab8a4eb8 100644
      current_response_->headers = current_headers_;
      current_headers_ = nullptr;
    }
-@@ -973,10 +977,19 @@ void InterceptedRequest::ContinueResponseOrRedirect(
+@@ -983,10 +987,19 @@ void InterceptedRequest::ContinueResponseOrRedirect(
  
    override_headers_ = override_headers;
    if (override_headers_) {

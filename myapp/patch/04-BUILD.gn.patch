@@ -1,8 +1,8 @@
 diff --git a/BUILD.gn b/BUILD.gn
-index 92c540976..ccb96ed9e 100644
+index 4d5ed330a..82efe6755 100644
 --- a/BUILD.gn
 +++ b/BUILD.gn
-@@ -306,6 +306,14 @@ includes_mac = gypi_paths2.includes_mac + gypi_paths2.includes_mac_capi
+@@ -309,6 +309,14 @@ includes_mac = gypi_paths2.includes_mac + gypi_paths2.includes_mac_capi
  includes_linux = gypi_paths2.includes_linux + gypi_paths2.includes_linux_capi
  includes_win = gypi_paths2.includes_win + gypi_paths2.includes_win_capi
  
@@ -17,7 +17,7 @@ index 92c540976..ccb96ed9e 100644
  # CAPI-only includes for pure C implementations.
  includes_common_capi = gypi_paths2.includes_common_capi + gypi_paths2.includes_capi
  includes_mac_capi = gypi_paths2.includes_mac_capi
-@@ -2086,6 +2094,10 @@ if (is_mac) {
+@@ -2125,6 +2133,10 @@ if (is_mac) {
            cflags_c = invoker.helper_cflags_c
          }
  
@@ -28,7 +28,7 @@ index 92c540976..ccb96ed9e 100644
          # Disable clang modules for this target (see issue #3611).
          use_libcxx_modules = false
        }
-@@ -2122,6 +2134,9 @@ if (is_mac) {
+@@ -2161,6 +2173,9 @@ if (is_mac) {
          if (defined(invoker.helper_cflags_c)) {
            helper_cflags_c = invoker.helper_cflags_c
          }
@@ -38,7 +38,7 @@ index 92c540976..ccb96ed9e 100644
  
          helper_name_suffix = _helper_suffix
          helper_bundle_id_suffix = _helper_bundle_id
-@@ -2186,6 +2201,10 @@ if (is_mac) {
+@@ -2225,6 +2240,10 @@ if (is_mac) {
          cflags_c = invoker.cflags_c
        }
  
@@ -49,7 +49,7 @@ index 92c540976..ccb96ed9e 100644
        info_plist_target = ":${app_name}_plist"
  
        # Disable clang modules for this target (see issue #3611).
-@@ -2349,6 +2368,173 @@ if (is_mac) {
+@@ -2388,6 +2407,173 @@ if (is_mac) {
    }
  
  
@@ -223,7 +223,7 @@ index 92c540976..ccb96ed9e 100644
    #
    # cefsimple_capi app targets (Pure C API implementation).
    #
-@@ -2835,6 +3021,223 @@ if (is_mac) {
+@@ -2860,6 +3046,223 @@ if (is_mac) {
    }
  
  
