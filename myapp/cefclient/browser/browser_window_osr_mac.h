@@ -8,8 +8,8 @@
 
 #include "myapp/cefclient/browser/browser_window.h"
 #include "myapp/cefclient/browser/client_handler_osr.h"
-#include "myapp/cefclient/browser/osr_renderer.h"
-#include "myapp/cefclient/browser/text_input_client_osr_mac.h"
+#include "myapp/cefclient/browser/osr_renderer_settings.h"
+#include "myapp/shared/browser/text_input_client_osr_mac.h"
 
 namespace client {
 

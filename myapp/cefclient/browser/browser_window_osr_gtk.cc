@@ -4,27 +4,29 @@
 
 #include "myapp/cefclient/browser/browser_window_osr_gtk.h"
 
-#include <GL/gl.h>
 #include <gdk/gdk.h>
 #include <gdk/gdkkeysyms-compat.h>
+#if defined(CEF_TESTS_USE_X11)
 #include <gdk/gdkx.h>
+#endif
 #include <glib-object.h>
+#include <glib-unix.h>
 #include <gtk/gtk.h>
 
-#define XK_3270  // for XK_3270_BackTab
-#include <X11/XF86keysym.h>
-#include <X11/Xcursor/Xcursor.h>
-#include <X11/keysym.h>
-
 #include <algorithm>
+#include <cmath>
 
 #include "include/base/cef_logging.h"
 #include "include/base/cef_macros.h"
 #include "include/views/cef_display.h"
 #include "include/wrapper/cef_closure_task.h"
+#include "myapp/cefclient/browser/main_context.h"
 #include "myapp/cefclient/browser/util_gtk.h"
 #include "myapp/shared/browser/geometry_util.h"
 #include "myapp/shared/browser/main_message_loop.h"
+#include "myapp/shared/browser/osr_gl_linux.h"
+#include "myapp/shared/browser/osr_input_util.h"
+#include "myapp/shared/browser/osr_keyboard_util_gtk.h"
 
 namespace client {
 
@@ -40,846 +42,6 @@ std::vector<BrowserWindowOsrGtk*> g_browser_windows;
 #if defined(__clang__)
 #pragma clang diagnostic pop
 #endif
-
-int GetCefStateModifiers(guint state) {
-  int modifiers = 0;
-  if (state & GDK_SHIFT_MASK) {
-    modifiers |= EVENTFLAG_SHIFT_DOWN;
-  }
-  if (state & GDK_LOCK_MASK) {
-    modifiers |= EVENTFLAG_CAPS_LOCK_ON;
-  }
-  if (state & GDK_CONTROL_MASK) {
-    modifiers |= EVENTFLAG_CONTROL_DOWN;
-  }
-  if (state & GDK_MOD1_MASK) {
-    modifiers |= EVENTFLAG_ALT_DOWN;
-  }
-  if (state & GDK_BUTTON1_MASK) {
-    modifiers |= EVENTFLAG_LEFT_MOUSE_BUTTON;
-  }
-  if (state & GDK_BUTTON2_MASK) {
-    modifiers |= EVENTFLAG_MIDDLE_MOUSE_BUTTON;
-  }
-  if (state & GDK_BUTTON3_MASK) {
-    modifiers |= EVENTFLAG_RIGHT_MOUSE_BUTTON;
-  }
-  return modifiers;
-}
-
-// From ui/events/keycodes/keyboard_codes_posix.h.
-enum KeyboardCode {
-  VKEY_BACK = 0x08,
-  VKEY_TAB = 0x09,
-  VKEY_BACKTAB = 0x0A,
-  VKEY_CLEAR = 0x0C,
-  VKEY_RETURN = 0x0D,
-  VKEY_SHIFT = 0x10,
-  VKEY_CONTROL = 0x11,
-  VKEY_MENU = 0x12,
-  VKEY_PAUSE = 0x13,
-  VKEY_CAPITAL = 0x14,
-  VKEY_KANA = 0x15,
-  VKEY_HANGUL = 0x15,
-  VKEY_JUNJA = 0x17,
-  VKEY_FINAL = 0x18,
-  VKEY_HANJA = 0x19,
-  VKEY_KANJI = 0x19,
-  VKEY_ESCAPE = 0x1B,
-  VKEY_CONVERT = 0x1C,
-  VKEY_NONCONVERT = 0x1D,
-  VKEY_ACCEPT = 0x1E,
-  VKEY_MODECHANGE = 0x1F,
-  VKEY_SPACE = 0x20,
-  VKEY_PRIOR = 0x21,
-  VKEY_NEXT = 0x22,
-  VKEY_END = 0x23,
-  VKEY_HOME = 0x24,
-  VKEY_LEFT = 0x25,
-  VKEY_UP = 0x26,
-  VKEY_RIGHT = 0x27,
-  VKEY_DOWN = 0x28,
-  VKEY_SELECT = 0x29,
-  VKEY_PRINT = 0x2A,
-  VKEY_EXECUTE = 0x2B,
-  VKEY_SNAPSHOT = 0x2C,
-  VKEY_INSERT = 0x2D,
-  VKEY_DELETE = 0x2E,
-  VKEY_HELP = 0x2F,
-  VKEY_0 = 0x30,
-  VKEY_1 = 0x31,
-  VKEY_2 = 0x32,
-  VKEY_3 = 0x33,
-  VKEY_4 = 0x34,
-  VKEY_5 = 0x35,
-  VKEY_6 = 0x36,
-  VKEY_7 = 0x37,
-  VKEY_8 = 0x38,
-  VKEY_9 = 0x39,
-  VKEY_A = 0x41,
-  VKEY_B = 0x42,
-  VKEY_C = 0x43,
-  VKEY_D = 0x44,
-  VKEY_E = 0x45,
-  VKEY_F = 0x46,
-  VKEY_G = 0x47,
-  VKEY_H = 0x48,
-  VKEY_I = 0x49,
-  VKEY_J = 0x4A,
-  VKEY_K = 0x4B,
-  VKEY_L = 0x4C,
-  VKEY_M = 0x4D,
-  VKEY_N = 0x4E,
-  VKEY_O = 0x4F,
-  VKEY_P = 0x50,
-  VKEY_Q = 0x51,
-  VKEY_R = 0x52,
-  VKEY_S = 0x53,
-  VKEY_T = 0x54,
-  VKEY_U = 0x55,
-  VKEY_V = 0x56,
-  VKEY_W = 0x57,
-  VKEY_X = 0x58,
-  VKEY_Y = 0x59,
-  VKEY_Z = 0x5A,
-  VKEY_LWIN = 0x5B,
-  VKEY_COMMAND = VKEY_LWIN,  // Provide the Mac name for convenience.
-  VKEY_RWIN = 0x5C,
-  VKEY_APPS = 0x5D,
-  VKEY_SLEEP = 0x5F,
-  VKEY_NUMPAD0 = 0x60,
-  VKEY_NUMPAD1 = 0x61,
-  VKEY_NUMPAD2 = 0x62,
-  VKEY_NUMPAD3 = 0x63,
-  VKEY_NUMPAD4 = 0x64,
-  VKEY_NUMPAD5 = 0x65,
-  VKEY_NUMPAD6 = 0x66,
-  VKEY_NUMPAD7 = 0x67,
-  VKEY_NUMPAD8 = 0x68,
-  VKEY_NUMPAD9 = 0x69,
-  VKEY_MULTIPLY = 0x6A,
-  VKEY_ADD = 0x6B,
-  VKEY_SEPARATOR = 0x6C,
-  VKEY_SUBTRACT = 0x6D,
-  VKEY_DECIMAL = 0x6E,
-  VKEY_DIVIDE = 0x6F,
-  VKEY_F1 = 0x70,
-  VKEY_F2 = 0x71,
-  VKEY_F3 = 0x72,
-  VKEY_F4 = 0x73,
-  VKEY_F5 = 0x74,
-  VKEY_F6 = 0x75,
-  VKEY_F7 = 0x76,
-  VKEY_F8 = 0x77,
-  VKEY_F9 = 0x78,
-  VKEY_F10 = 0x79,
-  VKEY_F11 = 0x7A,
-  VKEY_F12 = 0x7B,
-  VKEY_F13 = 0x7C,
-  VKEY_F14 = 0x7D,
-  VKEY_F15 = 0x7E,
-  VKEY_F16 = 0x7F,
-  VKEY_F17 = 0x80,
-  VKEY_F18 = 0x81,
-  VKEY_F19 = 0x82,
-  VKEY_F20 = 0x83,
-  VKEY_F21 = 0x84,
-  VKEY_F22 = 0x85,
-  VKEY_F23 = 0x86,
-  VKEY_F24 = 0x87,
-  VKEY_NUMLOCK = 0x90,
-  VKEY_SCROLL = 0x91,
-  VKEY_LSHIFT = 0xA0,
-  VKEY_RSHIFT = 0xA1,
-  VKEY_LCONTROL = 0xA2,
-  VKEY_RCONTROL = 0xA3,
-  VKEY_LMENU = 0xA4,
-  VKEY_RMENU = 0xA5,
-  VKEY_BROWSER_BACK = 0xA6,
-  VKEY_BROWSER_FORWARD = 0xA7,
-  VKEY_BROWSER_REFRESH = 0xA8,
-  VKEY_BROWSER_STOP = 0xA9,
-  VKEY_BROWSER_SEARCH = 0xAA,
-  VKEY_BROWSER_FAVORITES = 0xAB,
-  VKEY_BROWSER_HOME = 0xAC,
-  VKEY_VOLUME_MUTE = 0xAD,
-  VKEY_VOLUME_DOWN = 0xAE,
-  VKEY_VOLUME_UP = 0xAF,
-  VKEY_MEDIA_NEXT_TRACK = 0xB0,
-  VKEY_MEDIA_PREV_TRACK = 0xB1,
-  VKEY_MEDIA_STOP = 0xB2,
-  VKEY_MEDIA_PLAY_PAUSE = 0xB3,
-  VKEY_MEDIA_LAUNCH_MAIL = 0xB4,
-  VKEY_MEDIA_LAUNCH_MEDIA_SELECT = 0xB5,
-  VKEY_MEDIA_LAUNCH_APP1 = 0xB6,
-  VKEY_MEDIA_LAUNCH_APP2 = 0xB7,
-  VKEY_OEM_1 = 0xBA,
-  VKEY_OEM_PLUS = 0xBB,
-  VKEY_OEM_COMMA = 0xBC,
-  VKEY_OEM_MINUS = 0xBD,
-  VKEY_OEM_PERIOD = 0xBE,
-  VKEY_OEM_2 = 0xBF,
-  VKEY_OEM_3 = 0xC0,
-  VKEY_OEM_4 = 0xDB,
-  VKEY_OEM_5 = 0xDC,
-  VKEY_OEM_6 = 0xDD,
-  VKEY_OEM_7 = 0xDE,
-  VKEY_OEM_8 = 0xDF,
-  VKEY_OEM_102 = 0xE2,
-  VKEY_OEM_103 = 0xE3,  // GTV KEYCODE_MEDIA_REWIND
-  VKEY_OEM_104 = 0xE4,  // GTV KEYCODE_MEDIA_FAST_FORWARD
-  VKEY_PROCESSKEY = 0xE5,
-  VKEY_PACKET = 0xE7,
-  VKEY_DBE_SBCSCHAR = 0xF3,
-  VKEY_DBE_DBCSCHAR = 0xF4,
-  VKEY_ATTN = 0xF6,
-  VKEY_CRSEL = 0xF7,
-  VKEY_EXSEL = 0xF8,
-  VKEY_EREOF = 0xF9,
-  VKEY_PLAY = 0xFA,
-  VKEY_ZOOM = 0xFB,
-  VKEY_NONAME = 0xFC,
-  VKEY_PA1 = 0xFD,
-  VKEY_OEM_CLEAR = 0xFE,
-  VKEY_UNKNOWN = 0,
-
-  // POSIX specific VKEYs. Note that as of Windows SDK 7.1, 0x97-9F, 0xD8-DA,
-  // and 0xE8 are unassigned.
-  VKEY_WLAN = 0x97,
-  VKEY_POWER = 0x98,
-  VKEY_BRIGHTNESS_DOWN = 0xD8,
-  VKEY_BRIGHTNESS_UP = 0xD9,
-  VKEY_KBD_BRIGHTNESS_DOWN = 0xDA,
-  VKEY_KBD_BRIGHTNESS_UP = 0xE8,
-
-  // Windows does not have a specific key code for AltGr. We use the unused 0xE1
-  // (VK_OEM_AX) code to represent AltGr, matching the behaviour of Firefox on
-  // Linux.
-  VKEY_ALTGR = 0xE1,
-  // Windows does not have a specific key code for Compose. We use the unused
-  // 0xE6 (VK_ICO_CLEAR) code to represent Compose.
-  VKEY_COMPOSE = 0xE6,
-};
-
-// From ui/events/keycodes/keyboard_code_conversion_x.cc.
-// Gdk key codes (e.g. GDK_BackSpace) and X keysyms (e.g. XK_BackSpace) share
-// the same values.
-KeyboardCode KeyboardCodeFromXKeysym(unsigned int keysym) {
-  switch (keysym) {
-    case XK_BackSpace:
-      return VKEY_BACK;
-    case XK_Delete:
-    case XK_KP_Delete:
-      return VKEY_DELETE;
-    case XK_Tab:
-    case XK_KP_Tab:
-    case XK_ISO_Left_Tab:
-    case XK_3270_BackTab:
-      return VKEY_TAB;
-    case XK_Linefeed:
-    case XK_Return:
-    case XK_KP_Enter:
-    case XK_ISO_Enter:
-      return VKEY_RETURN;
-    case XK_Clear:
-    case XK_KP_Begin:  // NumPad 5 without Num Lock, for crosbug.com/29169.
-      return VKEY_CLEAR;
-    case XK_KP_Space:
-    case XK_space:
-      return VKEY_SPACE;
-    case XK_Home:
-    case XK_KP_Home:
-      return VKEY_HOME;
-    case XK_End:
-    case XK_KP_End:
-      return VKEY_END;
-    case XK_Page_Up:
-    case XK_KP_Page_Up:  // aka XK_KP_Prior
-      return VKEY_PRIOR;
-    case XK_Page_Down:
-    case XK_KP_Page_Down:  // aka XK_KP_Next
-      return VKEY_NEXT;
-    case XK_Left:
-    case XK_KP_Left:
-      return VKEY_LEFT;
-    case XK_Right:
-    case XK_KP_Right:
-      return VKEY_RIGHT;
-    case XK_Down:
-    case XK_KP_Down:
-      return VKEY_DOWN;
-    case XK_Up:
-    case XK_KP_Up:
-      return VKEY_UP;
-    case XK_Escape:
-      return VKEY_ESCAPE;
-    case XK_Kana_Lock:
-    case XK_Kana_Shift:
-      return VKEY_KANA;
-    case XK_Hangul:
-      return VKEY_HANGUL;
-    case XK_Hangul_Hanja:
-      return VKEY_HANJA;
-    case XK_Kanji:
-      return VKEY_KANJI;
-    case XK_Henkan:
-      return VKEY_CONVERT;
-    case XK_Muhenkan:
-      return VKEY_NONCONVERT;
-    case XK_Zenkaku_Hankaku:
-      return VKEY_DBE_DBCSCHAR;
-    case XK_A:
-    case XK_a:
-      return VKEY_A;
-    case XK_B:
-    case XK_b:
-      return VKEY_B;
-    case XK_C:
-    case XK_c:
-      return VKEY_C;
-    case XK_D:
-    case XK_d:
-      return VKEY_D;
-    case XK_E:
-    case XK_e:
-      return VKEY_E;
-    case XK_F:
-    case XK_f:
-      return VKEY_F;
-    case XK_G:
-    case XK_g:
-      return VKEY_G;
-    case XK_H:
-    case XK_h:
-      return VKEY_H;
-    case XK_I:
-    case XK_i:
-      return VKEY_I;
-    case XK_J:
-    case XK_j:
-      return VKEY_J;
-    case XK_K:
-    case XK_k:
-      return VKEY_K;
-    case XK_L:
-    case XK_l:
-      return VKEY_L;
-    case XK_M:
-    case XK_m:
-      return VKEY_M;
-    case XK_N:
-    case XK_n:
-      return VKEY_N;
-    case XK_O:
-    case XK_o:
-      return VKEY_O;
-    case XK_P:
-    case XK_p:
-      return VKEY_P;
-    case XK_Q:
-    case XK_q:
-      return VKEY_Q;
-    case XK_R:
-    case XK_r:
-      return VKEY_R;
-    case XK_S:
-    case XK_s:
-      return VKEY_S;
-    case XK_T:
-    case XK_t:
-      return VKEY_T;
-    case XK_U:
-    case XK_u:
-      return VKEY_U;
-    case XK_V:
-    case XK_v:
-      return VKEY_V;
-    case XK_W:
-    case XK_w:
-      return VKEY_W;
-    case XK_X:
-    case XK_x:
-      return VKEY_X;
-    case XK_Y:
-    case XK_y:
-      return VKEY_Y;
-    case XK_Z:
-    case XK_z:
-      return VKEY_Z;
-
-    case XK_0:
-    case XK_1:
-    case XK_2:
-    case XK_3:
-    case XK_4:
-    case XK_5:
-    case XK_6:
-    case XK_7:
-    case XK_8:
-    case XK_9:
-      return static_cast<KeyboardCode>(VKEY_0 + (keysym - XK_0));
-
-    case XK_parenright:
-      return VKEY_0;
-    case XK_exclam:
-      return VKEY_1;
-    case XK_at:
-      return VKEY_2;
-    case XK_numbersign:
-      return VKEY_3;
-    case XK_dollar:
-      return VKEY_4;
-    case XK_percent:
-      return VKEY_5;
-    case XK_asciicircum:
-      return VKEY_6;
-    case XK_ampersand:
-      return VKEY_7;
-    case XK_asterisk:
-      return VKEY_8;
-    case XK_parenleft:
-      return VKEY_9;
-
-    case XK_KP_0:
-    case XK_KP_1:
-    case XK_KP_2:
-    case XK_KP_3:
-    case XK_KP_4:
-    case XK_KP_5:
-    case XK_KP_6:
-    case XK_KP_7:
-    case XK_KP_8:
-    case XK_KP_9:
-      return static_cast<KeyboardCode>(VKEY_NUMPAD0 + (keysym - XK_KP_0));
-
-    case XK_multiply:
-    case XK_KP_Multiply:
-      return VKEY_MULTIPLY;
-    case XK_KP_Add:
-      return VKEY_ADD;
-    case XK_KP_Separator:
-      return VKEY_SEPARATOR;
-    case XK_KP_Subtract:
-      return VKEY_SUBTRACT;
-    case XK_KP_Decimal:
-      return VKEY_DECIMAL;
-    case XK_KP_Divide:
-      return VKEY_DIVIDE;
-    case XK_KP_Equal:
-    case XK_equal:
-    case XK_plus:
-      return VKEY_OEM_PLUS;
-    case XK_comma:
-    case XK_less:
-      return VKEY_OEM_COMMA;
-    case XK_minus:
-    case XK_underscore:
-      return VKEY_OEM_MINUS;
-    case XK_greater:
-    case XK_period:
-      return VKEY_OEM_PERIOD;
-    case XK_colon:
-    case XK_semicolon:
-      return VKEY_OEM_1;
-    case XK_question:
-    case XK_slash:
-      return VKEY_OEM_2;
-    case XK_asciitilde:
-    case XK_quoteleft:
-      return VKEY_OEM_3;
-    case XK_bracketleft:
-    case XK_braceleft:
-      return VKEY_OEM_4;
-    case XK_backslash:
-    case XK_bar:
-      return VKEY_OEM_5;
-    case XK_bracketright:
-    case XK_braceright:
-      return VKEY_OEM_6;
-    case XK_quoteright:
-    case XK_quotedbl:
-      return VKEY_OEM_7;
-    case XK_ISO_Level5_Shift:
-      return VKEY_OEM_8;
-    case XK_Shift_L:
-    case XK_Shift_R:
-      return VKEY_SHIFT;
-    case XK_Control_L:
-    case XK_Control_R:
-      return VKEY_CONTROL;
-    case XK_Meta_L:
-    case XK_Meta_R:
-    case XK_Alt_L:
-    case XK_Alt_R:
-      return VKEY_MENU;
-    case XK_ISO_Level3_Shift:
-      return VKEY_ALTGR;
-    case XK_Multi_key:
-      return VKEY_COMPOSE;
-    case XK_Pause:
-      return VKEY_PAUSE;
-    case XK_Caps_Lock:
-      return VKEY_CAPITAL;
-    case XK_Num_Lock:
-      return VKEY_NUMLOCK;
-    case XK_Scroll_Lock:
-      return VKEY_SCROLL;
-    case XK_Select:
-      return VKEY_SELECT;
-    case XK_Print:
-      return VKEY_PRINT;
-    case XK_Execute:
-      return VKEY_EXECUTE;
-    case XK_Insert:
-    case XK_KP_Insert:
-      return VKEY_INSERT;
-    case XK_Help:
-      return VKEY_HELP;
-    case XK_Super_L:
-      return VKEY_LWIN;
-    case XK_Super_R:
-      return VKEY_RWIN;
-    case XK_Menu:
-      return VKEY_APPS;
-    case XK_F1:
-    case XK_F2:
-    case XK_F3:
-    case XK_F4:
-    case XK_F5:
-    case XK_F6:
-    case XK_F7:
-    case XK_F8:
-    case XK_F9:
-    case XK_F10:
-    case XK_F11:
-    case XK_F12:
-    case XK_F13:
-    case XK_F14:
-    case XK_F15:
-    case XK_F16:
-    case XK_F17:
-    case XK_F18:
-    case XK_F19:
-    case XK_F20:
-    case XK_F21:
-    case XK_F22:
-    case XK_F23:
-    case XK_F24:
-      return static_cast<KeyboardCode>(VKEY_F1 + (keysym - XK_F1));
-    case XK_KP_F1:
-    case XK_KP_F2:
-    case XK_KP_F3:
-    case XK_KP_F4:
-      return static_cast<KeyboardCode>(VKEY_F1 + (keysym - XK_KP_F1));
-
-    case XK_guillemotleft:
-    case XK_guillemotright:
-    case XK_degree:
-    // In the case of canadian multilingual keyboard layout, VKEY_OEM_102 is
-    // assigned to ugrave key.
-    case XK_ugrave:
-    case XK_Ugrave:
-    case XK_brokenbar:
-      return VKEY_OEM_102;  // international backslash key in 102 keyboard.
-
-    // When evdev is in use, /usr/share/X11/xkb/symbols/inet maps F13-18 keys
-    // to the special XF86XK symbols to support Microsoft Ergonomic keyboards:
-    // https://bugs.freedesktop.org/show_bug.cgi?id=5783
-    // In Chrome, we map these X key symbols back to F13-18 since we don't have
-    // VKEYs for these XF86XK symbols.
-    case XF86XK_Tools:
-      return VKEY_F13;
-    case XF86XK_Launch5:
-      return VKEY_F14;
-    case XF86XK_Launch6:
-      return VKEY_F15;
-    case XF86XK_Launch7:
-      return VKEY_F16;
-    case XF86XK_Launch8:
-      return VKEY_F17;
-    case XF86XK_Launch9:
-      return VKEY_F18;
-    case XF86XK_Refresh:
-    case XF86XK_History:
-    case XF86XK_OpenURL:
-    case XF86XK_AddFavorite:
-    case XF86XK_Go:
-    case XF86XK_ZoomIn:
-    case XF86XK_ZoomOut:
-      // ui::AcceleratorGtk tries to convert the XF86XK_ keysyms on Chrome
-      // startup. It's safe to return VKEY_UNKNOWN here since ui::AcceleratorGtk
-      // also checks a Gdk keysym. http://crbug.com/109843
-      return VKEY_UNKNOWN;
-    // For supporting multimedia buttons on a USB keyboard.
-    case XF86XK_Back:
-      return VKEY_BROWSER_BACK;
-    case XF86XK_Forward:
-      return VKEY_BROWSER_FORWARD;
-    case XF86XK_Reload:
-      return VKEY_BROWSER_REFRESH;
-    case XF86XK_Stop:
-      return VKEY_BROWSER_STOP;
-    case XF86XK_Search:
-      return VKEY_BROWSER_SEARCH;
-    case XF86XK_Favorites:
-      return VKEY_BROWSER_FAVORITES;
-    case XF86XK_HomePage:
-      return VKEY_BROWSER_HOME;
-    case XF86XK_AudioMute:
-      return VKEY_VOLUME_MUTE;
-    case XF86XK_AudioLowerVolume:
-      return VKEY_VOLUME_DOWN;
-    case XF86XK_AudioRaiseVolume:
-      return VKEY_VOLUME_UP;
-    case XF86XK_AudioNext:
-      return VKEY_MEDIA_NEXT_TRACK;
-    case XF86XK_AudioPrev:
-      return VKEY_MEDIA_PREV_TRACK;
-    case XF86XK_AudioStop:
-      return VKEY_MEDIA_STOP;
-    case XF86XK_AudioPlay:
-      return VKEY_MEDIA_PLAY_PAUSE;
-    case XF86XK_Mail:
-      return VKEY_MEDIA_LAUNCH_MAIL;
-    case XF86XK_LaunchA:  // F3 on an Apple keyboard.
-      return VKEY_MEDIA_LAUNCH_APP1;
-    case XF86XK_LaunchB:  // F4 on an Apple keyboard.
-    case XF86XK_Calculator:
-      return VKEY_MEDIA_LAUNCH_APP2;
-    case XF86XK_WLAN:
-      return VKEY_WLAN;
-    case XF86XK_PowerOff:
-      return VKEY_POWER;
-    case XF86XK_MonBrightnessDown:
-      return VKEY_BRIGHTNESS_DOWN;
-    case XF86XK_MonBrightnessUp:
-      return VKEY_BRIGHTNESS_UP;
-    case XF86XK_KbdBrightnessDown:
-      return VKEY_KBD_BRIGHTNESS_DOWN;
-    case XF86XK_KbdBrightnessUp:
-      return VKEY_KBD_BRIGHTNESS_UP;
-
-      // TODO(sad): some keycodes are still missing.
-  }
-  return VKEY_UNKNOWN;
-}
-
-// From content/browser/renderer_host/input/web_input_event_util_posix.cc.
-KeyboardCode GdkEventToWindowsKeyCode(const GdkEventKey* event) {
-  static const unsigned int kHardwareCodeToGDKKeyval[] = {
-      0,                 // 0x00:
-      0,                 // 0x01:
-      0,                 // 0x02:
-      0,                 // 0x03:
-      0,                 // 0x04:
-      0,                 // 0x05:
-      0,                 // 0x06:
-      0,                 // 0x07:
-      0,                 // 0x08:
-      0,                 // 0x09: GDK_Escape
-      GDK_1,             // 0x0A: GDK_1
-      GDK_2,             // 0x0B: GDK_2
-      GDK_3,             // 0x0C: GDK_3
-      GDK_4,             // 0x0D: GDK_4
-      GDK_5,             // 0x0E: GDK_5
-      GDK_6,             // 0x0F: GDK_6
-      GDK_7,             // 0x10: GDK_7
-      GDK_8,             // 0x11: GDK_8
-      GDK_9,             // 0x12: GDK_9
-      GDK_0,             // 0x13: GDK_0
-      GDK_minus,         // 0x14: GDK_minus
-      GDK_equal,         // 0x15: GDK_equal
-      0,                 // 0x16: GDK_BackSpace
-      0,                 // 0x17: GDK_Tab
-      GDK_q,             // 0x18: GDK_q
-      GDK_w,             // 0x19: GDK_w
-      GDK_e,             // 0x1A: GDK_e
-      GDK_r,             // 0x1B: GDK_r
-      GDK_t,             // 0x1C: GDK_t
-      GDK_y,             // 0x1D: GDK_y
-      GDK_u,             // 0x1E: GDK_u
-      GDK_i,             // 0x1F: GDK_i
-      GDK_o,             // 0x20: GDK_o
-      GDK_p,             // 0x21: GDK_p
-      GDK_bracketleft,   // 0x22: GDK_bracketleft
-      GDK_bracketright,  // 0x23: GDK_bracketright
-      0,                 // 0x24: GDK_Return
-      0,                 // 0x25: GDK_Control_L
-      GDK_a,             // 0x26: GDK_a
-      GDK_s,             // 0x27: GDK_s
-      GDK_d,             // 0x28: GDK_d
-      GDK_f,             // 0x29: GDK_f
-      GDK_g,             // 0x2A: GDK_g
-      GDK_h,             // 0x2B: GDK_h
-      GDK_j,             // 0x2C: GDK_j
-      GDK_k,             // 0x2D: GDK_k
-      GDK_l,             // 0x2E: GDK_l
-      GDK_semicolon,     // 0x2F: GDK_semicolon
-      GDK_apostrophe,    // 0x30: GDK_apostrophe
-      GDK_grave,         // 0x31: GDK_grave
-      0,                 // 0x32: GDK_Shift_L
-      GDK_backslash,     // 0x33: GDK_backslash
-      GDK_z,             // 0x34: GDK_z
-      GDK_x,             // 0x35: GDK_x
-      GDK_c,             // 0x36: GDK_c
-      GDK_v,             // 0x37: GDK_v
-      GDK_b,             // 0x38: GDK_b
-      GDK_n,             // 0x39: GDK_n
-      GDK_m,             // 0x3A: GDK_m
-      GDK_comma,         // 0x3B: GDK_comma
-      GDK_period,        // 0x3C: GDK_period
-      GDK_slash,         // 0x3D: GDK_slash
-      0,                 // 0x3E: GDK_Shift_R
-      0,                 // 0x3F:
-      0,                 // 0x40:
-      0,                 // 0x41:
-      0,                 // 0x42:
-      0,                 // 0x43:
-      0,                 // 0x44:
-      0,                 // 0x45:
-      0,                 // 0x46:
-      0,                 // 0x47:
-      0,                 // 0x48:
-      0,                 // 0x49:
-      0,                 // 0x4A:
-      0,                 // 0x4B:
-      0,                 // 0x4C:
-      0,                 // 0x4D:
-      0,                 // 0x4E:
-      0,                 // 0x4F:
-      0,                 // 0x50:
-      0,                 // 0x51:
-      0,                 // 0x52:
-      0,                 // 0x53:
-      0,                 // 0x54:
-      0,                 // 0x55:
-      0,                 // 0x56:
-      0,                 // 0x57:
-      0,                 // 0x58:
-      0,                 // 0x59:
-      0,                 // 0x5A:
-      0,                 // 0x5B:
-      0,                 // 0x5C:
-      0,                 // 0x5D:
-      0,                 // 0x5E:
-      0,                 // 0x5F:
-      0,                 // 0x60:
-      0,                 // 0x61:
-      0,                 // 0x62:
-      0,                 // 0x63:
-      0,                 // 0x64:
-      0,                 // 0x65:
-      0,                 // 0x66:
-      0,                 // 0x67:
-      0,                 // 0x68:
-      0,                 // 0x69:
-      0,                 // 0x6A:
-      0,                 // 0x6B:
-      0,                 // 0x6C:
-      0,                 // 0x6D:
-      0,                 // 0x6E:
-      0,                 // 0x6F:
-      0,                 // 0x70:
-      0,                 // 0x71:
-      0,                 // 0x72:
-      GDK_Super_L,       // 0x73: GDK_Super_L
-      GDK_Super_R,       // 0x74: GDK_Super_R
-  };
-
-  // |windows_key_code| has to include a valid virtual-key code even when we
-  // use non-US layouts, e.g. even when we type an 'A' key of a US keyboard
-  // on the Hebrew layout, |windows_key_code| should be VK_A.
-  // On the other hand, |event->keyval| value depends on the current
-  // GdkKeymap object, i.e. when we type an 'A' key of a US keyboard on
-  // the Hebrew layout, |event->keyval| becomes GDK_hebrew_shin and this
-  // KeyboardCodeFromXKeysym() call returns 0.
-  // To improve compatibilty with Windows, we use |event->hardware_keycode|
-  // for retrieving its Windows key-code for the keys when the
-  // WebCore::windows_key_codeForEvent() call returns 0.
-  // We shouldn't use |event->hardware_keycode| for keys that GdkKeymap
-  // objects cannot change because |event->hardware_keycode| doesn't change
-  // even when we change the layout options, e.g. when we swap a control
-  // key and a caps-lock key, GTK doesn't swap their
-  // |event->hardware_keycode| values but swap their |event->keyval| values.
-  KeyboardCode windows_key_code = KeyboardCodeFromXKeysym(event->keyval);
-  if (windows_key_code) {
-    return windows_key_code;
-  }
-
-  if (event->hardware_keycode < std::size(kHardwareCodeToGDKKeyval)) {
-    int keyval = kHardwareCodeToGDKKeyval[event->hardware_keycode];
-    if (keyval) {
-      return KeyboardCodeFromXKeysym(keyval);
-    }
-  }
-
-  // This key is one that keyboard-layout drivers cannot change.
-  // Use |event->keyval| to retrieve its |windows_key_code| value.
-  return KeyboardCodeFromXKeysym(event->keyval);
-}
-
-// From content/browser/renderer_host/input/web_input_event_util_posix.cc.
-KeyboardCode GetWindowsKeyCodeWithoutLocation(KeyboardCode key_code) {
-  switch (key_code) {
-    case VKEY_LCONTROL:
-    case VKEY_RCONTROL:
-      return VKEY_CONTROL;
-    case VKEY_LSHIFT:
-    case VKEY_RSHIFT:
-      return VKEY_SHIFT;
-    case VKEY_LMENU:
-    case VKEY_RMENU:
-      return VKEY_MENU;
-    default:
-      return key_code;
-  }
-}
-
-// From content/browser/renderer_host/input/web_input_event_builders_gtk.cc.
-// Gets the corresponding control character of a specified key code. See:
-// http://en.wikipedia.org/wiki/Control_characters
-// We emulate Windows behavior here.
-int GetControlCharacter(KeyboardCode windows_key_code, bool shift) {
-  if (windows_key_code >= VKEY_A && windows_key_code <= VKEY_Z) {
-    // ctrl-A ~ ctrl-Z map to \x01 ~ \x1A
-    return windows_key_code - VKEY_A + 1;
-  }
-  if (shift) {
-    // following graphics chars require shift key to input.
-    switch (windows_key_code) {
-      // ctrl-@ maps to \x00 (Null byte)
-      case VKEY_2:
-        return 0;
-      // ctrl-^ maps to \x1E (Record separator, Information separator two)
-      case VKEY_6:
-        return 0x1E;
-      // ctrl-_ maps to \x1F (Unit separator, Information separator one)
-      case VKEY_OEM_MINUS:
-        return 0x1F;
-      // Returns 0 for all other keys to avoid inputting unexpected chars.
-      default:
-        return 0;
-    }
-  } else {
-    switch (windows_key_code) {
-      // ctrl-[ maps to \x1B (Escape)
-      case VKEY_OEM_4:
-        return 0x1B;
-      // ctrl-\ maps to \x1C (File separator, Information separator four)
-      case VKEY_OEM_5:
-        return 0x1C;
-      // ctrl-] maps to \x1D (Group separator, Information separator three)
-      case VKEY_OEM_6:
-        return 0x1D;
-      // ctrl-Enter maps to \x0A (Line feed)
-      case VKEY_RETURN:
-        return 0x0A;
-      // Returns 0 for all other keys to avoid inputting unexpected chars.
-      default:
-        return 0;
-    }
-  }
-}
 
 CefBrowserHost::DragOperationsMask GetDragOperationsMask(
     GdkDragContext* drag_context) {
@@ -900,46 +62,191 @@ CefBrowserHost::DragOperationsMask GetDragOperationsMask(
   return static_cast<CefBrowserHost::DragOperationsMask>(allowed_ops);
 }
 
-class ScopedGLContext {
- public:
-  ScopedGLContext(GtkWidget* widget, bool swap_buffers)
-      : swap_buffers_(swap_buffers), widget_(widget) {
-    gtk_gl_area_make_current(GTK_GL_AREA(widget));
-    is_valid_ = gtk_gl_area_get_error(GTK_GL_AREA(widget)) == nullptr;
-    if (swap_buffers_ && is_valid_) {
-      gtk_gl_area_queue_render(GTK_GL_AREA(widget_));
-      gtk_gl_area_attach_buffers(GTK_GL_AREA(widget));
+// Returns the CSS cursor name for |type|, or nullptr for the default cursor.
+const char* GetCursorName(cef_cursor_type_t type) {
+  switch (type) {
+    case CT_CROSS:
+      return "crosshair";
+    case CT_HAND:
+      return "pointer";
+    case CT_IBEAM:
+      return "text";
+    case CT_WAIT:
+      return "wait";
+    case CT_HELP:
+      return "help";
+    case CT_EASTRESIZE:
+      return "e-resize";
+    case CT_NORTHRESIZE:
+      return "n-resize";
+    case CT_NORTHEASTRESIZE:
+      return "ne-resize";
+    case CT_NORTHWESTRESIZE:
+      return "nw-resize";
+    case CT_SOUTHRESIZE:
+      return "s-resize";
+    case CT_SOUTHEASTRESIZE:
+      return "se-resize";
+    case CT_SOUTHWESTRESIZE:
+      return "sw-resize";
+    case CT_WESTRESIZE:
+      return "w-resize";
+    case CT_NORTHSOUTHRESIZE:
+      return "ns-resize";
+    case CT_EASTWESTRESIZE:
+      return "ew-resize";
+    case CT_NORTHEASTSOUTHWESTRESIZE:
+      return "nesw-resize";
+    case CT_NORTHWESTSOUTHEASTRESIZE:
+      return "nwse-resize";
+    case CT_COLUMNRESIZE:
+      return "col-resize";
+    case CT_ROWRESIZE:
+      return "row-resize";
+    case CT_MIDDLEPANNING:
+    case CT_EASTPANNING:
+    case CT_NORTHPANNING:
+    case CT_NORTHEASTPANNING:
+    case CT_NORTHWESTPANNING:
+    case CT_SOUTHPANNING:
+    case CT_SOUTHEASTPANNING:
+    case CT_SOUTHWESTPANNING:
+    case CT_WESTPANNING:
+    case CT_MIDDLE_PANNING_VERTICAL:
+    case CT_MIDDLE_PANNING_HORIZONTAL:
+      return "all-scroll";
+    case CT_MOVE:
+    case CT_DND_MOVE:
+      return "move";
+    case CT_VERTICALTEXT:
+      return "vertical-text";
+    case CT_CELL:
+      return "cell";
+    case CT_CONTEXTMENU:
+      return "context-menu";
+    case CT_ALIAS:
+    case CT_DND_LINK:
+      return "alias";
+    case CT_PROGRESS:
+      return "progress";
+    case CT_NODROP:
+    case CT_DND_NONE:
+      return "no-drop";
+    case CT_COPY:
+    case CT_DND_COPY:
+      return "copy";
+    case CT_NONE:
+      return "none";
+    case CT_NOTALLOWED:
+      return "not-allowed";
+    case CT_ZOOMIN:
+      return "zoom-in";
+    case CT_ZOOMOUT:
+      return "zoom-out";
+    case CT_GRAB:
+      return "grab";
+    case CT_GRABBING:
+      return "grabbing";
+    default:
+      return nullptr;
+  }
+}
+
+// Returns a new cursor reference, or nullptr for the default cursor.
+GdkCursor* CreateGdkCursor(GdkDisplay* display,
+                           cef_cursor_type_t type,
+                           const CefCursorInfo& custom_cursor_info) {
+  if (type == CT_CUSTOM) {
+    const int width = custom_cursor_info.size.width;
+    const int height = custom_cursor_info.size.height;
+    if (!custom_cursor_info.buffer || width <= 0 || height <= 0) {
+      return nullptr;
     }
+
+    // Convert from premultiplied BGRA to non-premultiplied RGBA.
+    GdkPixbuf* pixbuf =
+        gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, width, height);
+    const int stride = gdk_pixbuf_get_rowstride(pixbuf);
+    guchar* dst = gdk_pixbuf_get_pixels(pixbuf);
+    const auto* src = static_cast<const uint8_t*>(custom_cursor_info.buffer);
+    for (int y = 0; y < height; ++y) {
+      for (int x = 0; x < width; ++x) {
+        const uint8_t* s = src + (y * width + x) * 4;
+        guchar* d = dst + y * stride + x * 4;
+        const uint8_t a = s[3];
+        d[0] = a ? s[2] * 255 / a : 0;
+        d[1] = a ? s[1] * 255 / a : 0;
+        d[2] = a ? s[0] * 255 / a : 0;
+        d[3] = a;
+      }
+    }
+
+    GdkCursor* cursor = gdk_cursor_new_from_pixbuf(
+        display, pixbuf, custom_cursor_info.hotspot.x,
+        custom_cursor_info.hotspot.y);
+    g_object_unref(pixbuf);
+    return cursor;
   }
 
-  virtual ~ScopedGLContext() {
-    if (swap_buffers_ && is_valid_) {
-      glFlush();
-    }
+  const char* name = GetCursorName(type);
+  if (!name) {
+    return nullptr;
   }
-
-  bool IsValid() const { return is_valid_; }
-
- private:
-  bool swap_buffers_;
-  GtkWidget* const widget_;
-  bool is_valid_;
-  ScopedGdkThreadsEnter scoped_gdk_threads_;
-};
+  return gdk_cursor_new_from_name(display, name);
+}
 
 }  // namespace
+
+// Calls CefBrowserHost::SendExternalBeginFrame at a fixed rate on the UI
+// thread. Reference counted so that pending tasks remain valid after the
+// browser window is destroyed.
+class BrowserWindowOsrGtk::BeginFrameTimer
+    : public base::RefCountedThreadSafe<BeginFrameTimer> {
+ public:
+  BeginFrameTimer(CefRefPtr<CefBrowser> browser, int frame_rate)
+      : browser_(browser),
+        interval_ms_(std::max(1, 1000 / std::max(1, frame_rate))) {}
+
+  void Start() {
+    CEF_REQUIRE_UI_THREAD();
+    Tick();
+  }
+
+  void Stop() {
+    CEF_REQUIRE_UI_THREAD();
+    browser_ = nullptr;
+  }
+
+ private:
+  friend class base::RefCountedThreadSafe<BeginFrameTimer>;
+  ~BeginFrameTimer() = default;
+
+  void Tick() {
+    CEF_REQUIRE_UI_THREAD();
+    if (!browser_) {
+      return;
+    }
+    browser_->GetHost()->SendExternalBeginFrame();
+    CefPostDelayedTask(TID_UI,
+                       base::BindOnce(&BeginFrameTimer::Tick,
+                                      scoped_refptr<BeginFrameTimer>(this)),
+                       interval_ms_);
+  }
+
+  CefRefPtr<CefBrowser> browser_;
+  const int64_t interval_ms_;
+};
 
 BrowserWindowOsrGtk::BrowserWindowOsrGtk(BrowserWindow::Delegate* delegate,
                                          bool with_controls,
                                          const std::string& startup_url,
                                          const OsrRendererSettings& settings)
     : BrowserWindow(delegate),
-      xdisplay_(nullptr),
-      renderer_(settings),
+      settings_(settings),
+      renderer_(settings.background_color, settings.show_update_rect),
       gl_enabled_(false),
-      painting_popup_(false),
       hidden_(false),
-      glarea_(nullptr),
+      widget_(nullptr),
       drag_trigger_event_(nullptr),
       drag_data_(nullptr),
       drag_operation_(DRAG_OPERATION_NONE),
@@ -967,12 +274,6 @@ BrowserWindowOsrGtk::~BrowserWindowOsrGtk() {
   gtk_target_list_unref(drag_targets_);
 }
 
-void BrowserWindowOsrGtk::set_xdisplay(XDisplay* xdisplay) {
-  REQUIRE_MAIN_THREAD();
-  DCHECK(!xdisplay_);
-  xdisplay_ = xdisplay;
-}
-
 void BrowserWindowOsrGtk::CreateBrowser(
     ClientWindowHandle parent_handle,
     const CefRect& rect,
@@ -989,19 +290,25 @@ void BrowserWindowOsrGtk::CreateBrowser(
 
   ScopedGdkThreadsEnter scoped_gdk_threads;
 
-  // Retrieve the X11 Window ID for the GTK parent window.
+  // Retrieve the X11 Window ID for the GTK parent window. The parent window is
+  // optional and Wayland has no equivalent.
+  CefWindowHandle handle = kNullWindowHandle;
+#if defined(CEF_TESTS_USE_X11)
   GtkWidget* window =
       gtk_widget_get_ancestor(GTK_WIDGET(parent_handle), GTK_TYPE_WINDOW);
-  CefWindowHandle handle = GDK_WINDOW_XID(gtk_widget_get_window(window));
-  DCHECK(handle);
+  GdkWindow* gdk_window = gtk_widget_get_window(window);
+  if (GDK_IS_X11_WINDOW(gdk_window)) {
+    handle = GDK_WINDOW_XID(gdk_window);
+    DCHECK(handle);
+  }
+#endif  // defined(CEF_TESTS_USE_X11)
 
   CefWindowInfo window_info;
   window_info.SetAsWindowless(handle);
 
-  window_info.shared_texture_enabled =
-      renderer_.settings().shared_texture_enabled;
+  window_info.shared_texture_enabled = settings_.shared_texture_enabled;
   window_info.external_begin_frame_enabled =
-      renderer_.settings().external_begin_frame_enabled;
+      settings_.external_begin_frame_enabled;
 
   // Windowless rendering requires Alloy style.
   DCHECK_EQ(CEF_RUNTIME_STYLE_ALLOY, window_info.runtime_style);
@@ -1023,10 +330,9 @@ void BrowserWindowOsrGtk::GetPopupConfig(CefWindowHandle temp_handle,
   // Windowless rendering requires Alloy style.
   DCHECK_EQ(CEF_RUNTIME_STYLE_ALLOY, windowInfo.runtime_style);
 
-  windowInfo.shared_texture_enabled =
-      renderer_.settings().shared_texture_enabled;
+  windowInfo.shared_texture_enabled = settings_.shared_texture_enabled;
   windowInfo.external_begin_frame_enabled =
-      renderer_.settings().external_begin_frame_enabled;
+      settings_.external_begin_frame_enabled;
 
   client = client_handler_;
 }
@@ -1086,8 +392,8 @@ void BrowserWindowOsrGtk::SetBounds(int x, int y, size_t width, size_t height) {
 
 void BrowserWindowOsrGtk::SetFocus(bool focus) {
   REQUIRE_MAIN_THREAD();
-  if (glarea_ && focus) {
-    gtk_widget_grab_focus(glarea_);
+  if (widget_ && focus) {
+    gtk_widget_grab_focus(widget_);
   }
 }
 
@@ -1121,15 +427,28 @@ float BrowserWindowOsrGtk::GetDeviceScaleFactor() const {
 
 ClientWindowHandle BrowserWindowOsrGtk::GetWindowHandle() const {
   REQUIRE_MAIN_THREAD();
-  return glarea_;
+  return widget_;
 }
 
 void BrowserWindowOsrGtk::OnAfterCreated(CefRefPtr<CefBrowser> browser) {
   CEF_REQUIRE_UI_THREAD();
+
+  if (settings_.external_begin_frame_enabled) {
+    // The client drives frame production, so frames are only produced while
+    // the timer is running.
+    begin_frame_timer_ = base::MakeRefCounted<BeginFrameTimer>(
+        browser, settings_.begin_frame_rate);
+    begin_frame_timer_->Start();
+  }
 }
 
 void BrowserWindowOsrGtk::OnBeforeClose(CefRefPtr<CefBrowser> browser) {
   CEF_REQUIRE_UI_THREAD();
+
+  if (begin_frame_timer_) {
+    begin_frame_timer_->Stop();
+    begin_frame_timer_ = nullptr;
+  }
 
   // Detach |this| from the ClientHandlerOsr.
   auto handler = ClientHandlerOsr::GetForClient(client_handler_);
@@ -1138,10 +457,11 @@ void BrowserWindowOsrGtk::OnBeforeClose(CefRefPtr<CefBrowser> browser) {
 
   ScopedGdkThreadsEnter scoped_gdk_threads;
 
+  UpdateTouchpadMode(false);
   UnregisterDragDrop();
 
   // Disconnect all signal handlers that reference |this|.
-  g_signal_handlers_disconnect_matched(glarea_, G_SIGNAL_MATCH_DATA, 0, 0,
+  g_signal_handlers_disconnect_matched(widget_, G_SIGNAL_MATCH_DATA, 0, 0,
                                        nullptr, nullptr, this);
 
   DisableGL();
@@ -1151,11 +471,11 @@ bool BrowserWindowOsrGtk::GetRootScreenRect(CefRefPtr<CefBrowser> browser,
                                             CefRect& rect) {
   CEF_REQUIRE_UI_THREAD();
 
-  if (!renderer_.settings().real_screen_bounds) {
+  if (!settings_.real_screen_bounds) {
     return false;
   }
 
-  if (!glarea_) {
+  if (!widget_) {
     return false;
   }
 
@@ -1167,7 +487,7 @@ bool BrowserWindowOsrGtk::GetRootScreenRect(CefRefPtr<CefBrowser> browser,
 
   ScopedGdkThreadsEnter scoped_gdk_threads;
 
-  GtkWidget* toplevel = gtk_widget_get_toplevel(glarea_);
+  GtkWidget* toplevel = gtk_widget_get_toplevel(widget_);
 
   // Convert to DIP coordinates.
   rect = DeviceToLogical(
@@ -1180,7 +500,7 @@ void BrowserWindowOsrGtk::GetViewRect(CefRefPtr<CefBrowser> browser,
                                       CefRect& rect) {
   CEF_REQUIRE_UI_THREAD();
 
-  if (!glarea_) {
+  if (!widget_) {
     // Never return an empty rectangle.
     rect.width = rect.height = 1;
     return;
@@ -1195,7 +515,7 @@ void BrowserWindowOsrGtk::GetViewRect(CefRefPtr<CefBrowser> browser,
   ScopedGdkThreadsEnter scoped_gdk_threads;
 
   GtkAllocation allocation = {};
-  gtk_widget_get_allocation(glarea_, &allocation);
+  gtk_widget_get_allocation(widget_, &allocation);
 
   // Convert to DIP coordinates.
   rect = DeviceToLogical(
@@ -1207,7 +527,7 @@ void BrowserWindowOsrGtk::GetViewRect(CefRefPtr<CefBrowser> browser,
   if (rect.height == 0) {
     rect.height = 1;
   }
-  if (!renderer_.settings().real_screen_bounds) {
+  if (!settings_.real_screen_bounds) {
     rect.x = rect.y = 0;
   }
 }
@@ -1227,7 +547,7 @@ bool BrowserWindowOsrGtk::GetScreenPoint(CefRefPtr<CefBrowser> browser,
 
   // Get the widget position in the window.
   GtkAllocation allocation;
-  gtk_widget_get_allocation(glarea_, &allocation);
+  gtk_widget_get_allocation(widget_, &allocation);
 
   // Convert from view DIP coordinates to window (pixel) coordinates.
   screenX = allocation.x + LogicalToDevice(viewX, device_scale_factor);
@@ -1247,7 +567,7 @@ bool BrowserWindowOsrGtk::GetScreenInfo(CefRefPtr<CefBrowser> browser,
 
   screen_info.device_scale_factor = device_scale_factor;
 
-  if (renderer_.settings().real_screen_bounds) {
+  if (settings_.real_screen_bounds) {
     CefRect root_rect;
     GetRootScreenRect(browser, root_rect);
 
@@ -1271,11 +591,14 @@ void BrowserWindowOsrGtk::OnPopupShow(CefRefPtr<CefBrowser> browser,
                                       bool show) {
   CEF_REQUIRE_UI_THREAD();
 
+  {
+    // The renderer is also accessed on the main thread when drawing.
+    ScopedGdkThreadsEnter scoped_gdk_threads;
+    renderer_.OnPopupShow(show);
+  }
   if (!show) {
-    renderer_.ClearPopupRects();
     browser->GetHost()->Invalidate(PET_VIEW);
   }
-  renderer_.OnPopupShow(browser, show);
 }
 
 void BrowserWindowOsrGtk::OnPopupSize(CefRefPtr<CefBrowser> browser,
@@ -1288,7 +611,9 @@ void BrowserWindowOsrGtk::OnPopupSize(CefRefPtr<CefBrowser> browser,
     device_scale_factor = device_scale_factor_;
   }
 
-  renderer_.OnPopupSize(browser, LogicalToDevice(rect, device_scale_factor));
+  // The renderer is also accessed on the main thread when drawing.
+  ScopedGdkThreadsEnter scoped_gdk_threads;
+  renderer_.OnPopupSize(LogicalToDevice(rect, device_scale_factor));
 }
 
 void BrowserWindowOsrGtk::OnPaint(CefRefPtr<CefBrowser> browser,
@@ -1304,27 +629,60 @@ void BrowserWindowOsrGtk::OnPaint(CefRefPtr<CefBrowser> browser,
     return;
   }
 
-  if (painting_popup_) {
-    renderer_.OnPaint(browser, type, dirtyRects, buffer, width, height);
+  if (!EnableGL()) {
     return;
   }
 
-  if (!gl_enabled_) {
-    EnableGL();
+  ScopedGdkThreadsEnter scoped_gdk_threads;
+  if (!surface_->MakeCurrent()) {
+    return;
   }
+  const bool updated =
+      renderer_.OnPaint(type, dirtyRects, buffer, width, height);
+  surface_->ReleaseCurrent();
+  if (updated) {
+    surface_->Invalidate();
+  }
+}
 
-  ScopedGLContext scoped_gl_context(glarea_, true);
-  if (!scoped_gl_context.IsValid()) {
+void BrowserWindowOsrGtk::OnAcceleratedPaint(
+    CefRefPtr<CefBrowser> browser,
+    CefRenderHandler::PaintElementType type,
+    const CefRenderHandler::RectList& dirtyRects,
+    const CefAcceleratedPaintInfo& info) {
+  CEF_REQUIRE_UI_THREAD();
+
+  if (!EnableGL()) {
     return;
   }
 
-  renderer_.OnPaint(browser, type, dirtyRects, buffer, width, height);
-  if (type == PET_VIEW && !renderer_.popup_rect().IsEmpty()) {
-    painting_popup_ = true;
-    browser->GetHost()->Invalidate(PET_POPUP);
-    painting_popup_ = false;
+  ScopedGdkThreadsEnter scoped_gdk_threads;
+  if (!surface_->MakeCurrent()) {
+    return;
   }
-  renderer_.Render();
+  // Copies the frame before returning, as CEF reuses the buffer.
+  const bool updated = renderer_.OnAcceleratedPaint(type, dirtyRects, info);
+  surface_->ReleaseCurrent();
+  if (updated) {
+    surface_->Invalidate();
+  }
+}
+
+void BrowserWindowOsrGtk::RenderSurface(unsigned int framebuffer,
+                                        int width,
+                                        int height) {
+  REQUIRE_MAIN_THREAD();
+
+  // Draw the most recent frame scaled to the surface, including while waiting
+  // for a frame at a new size. Called with the GDK lock held.
+  if (!gl_enabled_ || !renderer_.Render(framebuffer, width, height)) {
+    const gl::Api* api = gl::GetApi();
+    if (api) {
+      api->glBindFramebuffer(gl::kGlFramebuffer, framebuffer);
+      api->glClearColor(0, 0, 0, 0);
+      api->glClear(gl::kGlColorBufferBit);
+    }
+  }
 }
 
 void BrowserWindowOsrGtk::OnCursorChange(
@@ -1334,16 +692,19 @@ void BrowserWindowOsrGtk::OnCursorChange(
     const CefCursorInfo& custom_cursor_info) {
   CEF_REQUIRE_UI_THREAD();
 
-  // Retrieve the X11 display shared with Chromium.
-  CHECK(xdisplay_ != 0);
-
   ScopedGdkThreadsEnter scoped_gdk_threads;
 
-  // Retrieve the X11 window handle for the GTK widget.
-  ::Window xwindow = GDK_WINDOW_XID(gtk_widget_get_window(glarea_));
+  GdkWindow* gdk_window = gtk_widget_get_window(widget_);
+  if (!gdk_window) {
+    return;
+  }
 
-  // Set the cursor.
-  XDefineCursor(xdisplay_, xwindow, cursor);
+  GdkCursor* gdk_cursor = CreateGdkCursor(gdk_window_get_display(gdk_window),
+                                          type, custom_cursor_info);
+  gdk_window_set_cursor(gdk_window, gdk_cursor);
+  if (gdk_cursor) {
+    g_object_unref(gdk_cursor);
+  }
 }
 
 bool BrowserWindowOsrGtk::StartDragging(
@@ -1370,7 +731,7 @@ bool BrowserWindowOsrGtk::StartDragging(
     DragReset();
     return false;
   }
-  drag_context_ = gtk_drag_begin(glarea_, drag_targets_, GDK_ACTION_COPY,
+  drag_context_ = gtk_drag_begin(widget_, drag_targets_, GDK_ACTION_COPY,
                                  1,  // left mouse button
                                  drag_trigger_event_);
   if (!drag_context_) {
@@ -1415,53 +776,62 @@ void BrowserWindowOsrGtk::UpdateAccessibilityLocation(
 
 void BrowserWindowOsrGtk::Create(ClientWindowHandle parent_handle) {
   REQUIRE_MAIN_THREAD();
-  DCHECK(!glarea_);
+  DCHECK(!widget_);
 
   ScopedGdkThreadsEnter scoped_gdk_threads;
 
-  glarea_ = gtk_gl_area_new();
-  DCHECK(glarea_);
+  surface_ = OsrGlSurfaceGtk::Create(
+      [this](unsigned int framebuffer, int width, int height) {
+        RenderSurface(framebuffer, width, height);
+      });
+  widget_ = surface_->widget();
+  DCHECK(widget_);
 
-  gtk_widget_set_can_focus(glarea_, TRUE);
+  gtk_widget_set_can_focus(widget_, TRUE);
 
-  gtk_gl_area_set_auto_render(GTK_GL_AREA(glarea_), FALSE);
-
-  g_signal_connect(G_OBJECT(glarea_), "size_allocate",
+  g_signal_connect(G_OBJECT(widget_), "size_allocate",
                    G_CALLBACK(&BrowserWindowOsrGtk::SizeAllocation), this);
 
   gtk_widget_set_events(
-      glarea_, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK |
+      widget_, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK |
                    GDK_KEY_PRESS_MASK | GDK_KEY_RELEASE_MASK |
                    GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK |
                    GDK_POINTER_MOTION_MASK | GDK_POINTER_MOTION_HINT_MASK |
-                   GDK_SCROLL_MASK | GDK_FOCUS_CHANGE_MASK);
-  g_signal_connect(G_OBJECT(glarea_), "button_press_event",
+                   GDK_SCROLL_MASK | GDK_FOCUS_CHANGE_MASK | GDK_TOUCH_MASK);
+  g_signal_connect(G_OBJECT(widget_), "button_press_event",
                    G_CALLBACK(&BrowserWindowOsrGtk::ClickEvent), this);
-  g_signal_connect(G_OBJECT(glarea_), "button_release_event",
+  g_signal_connect(G_OBJECT(widget_), "button_release_event",
                    G_CALLBACK(&BrowserWindowOsrGtk::ClickEvent), this);
-  g_signal_connect(G_OBJECT(glarea_), "key_press_event",
+  g_signal_connect(G_OBJECT(widget_), "key_press_event",
                    G_CALLBACK(&BrowserWindowOsrGtk::KeyEvent), this);
-  g_signal_connect(G_OBJECT(glarea_), "key_release_event",
+  g_signal_connect(G_OBJECT(widget_), "key_release_event",
                    G_CALLBACK(&BrowserWindowOsrGtk::KeyEvent), this);
-  g_signal_connect(G_OBJECT(glarea_), "enter_notify_event",
+  g_signal_connect(G_OBJECT(widget_), "enter_notify_event",
                    G_CALLBACK(&BrowserWindowOsrGtk::MoveEvent), this);
-  g_signal_connect(G_OBJECT(glarea_), "leave_notify_event",
+  g_signal_connect(G_OBJECT(widget_), "leave_notify_event",
                    G_CALLBACK(&BrowserWindowOsrGtk::MoveEvent), this);
-  g_signal_connect(G_OBJECT(glarea_), "motion_notify_event",
+  g_signal_connect(G_OBJECT(widget_), "motion_notify_event",
                    G_CALLBACK(&BrowserWindowOsrGtk::MoveEvent), this);
-  g_signal_connect(G_OBJECT(glarea_), "scroll_event",
+  g_signal_connect(G_OBJECT(widget_), "scroll_event",
                    G_CALLBACK(&BrowserWindowOsrGtk::ScrollEvent), this);
-  g_signal_connect(G_OBJECT(glarea_), "focus_in_event",
+  g_signal_connect(G_OBJECT(widget_), "focus_in_event",
                    G_CALLBACK(&BrowserWindowOsrGtk::FocusEvent), this);
-  g_signal_connect(G_OBJECT(glarea_), "focus_out_event",
+  g_signal_connect(G_OBJECT(widget_), "focus_out_event",
                    G_CALLBACK(&BrowserWindowOsrGtk::FocusEvent), this);
-  g_signal_connect(G_OBJECT(glarea_), "touch-event",
+  g_signal_connect(G_OBJECT(widget_), "grab-broken-event",
+                   G_CALLBACK(&BrowserWindowOsrGtk::PointerGrabBroken), this);
+  g_signal_connect(G_OBJECT(widget_), "touch-event",
                    G_CALLBACK(&BrowserWindowOsrGtk::TouchEvent), this);
+#if CEF_API_ADDED(15800)
+  gtk_widget_add_events(widget_, GDK_TOUCHPAD_GESTURE_MASK);
+  g_signal_connect(G_OBJECT(widget_), "event",
+                   G_CALLBACK(&BrowserWindowOsrGtk::GestureEvent), this);
+#endif
 
   RegisterDragDrop();
 
-  gtk_widget_set_vexpand(glarea_, TRUE);
-  gtk_grid_attach(GTK_GRID(parent_handle), glarea_, 0, 3, 1, 1);
+  gtk_widget_set_vexpand(widget_, TRUE);
+  gtk_grid_attach(GTK_GRID(parent_handle), widget_, 0, 3, 1, 1);
 
   // Make the GlArea visible in the parent container.
   gtk_widget_show_all(parent_handle);
@@ -1484,6 +854,24 @@ gint BrowserWindowOsrGtk::ClickEvent(GtkWidget* widget,
                                      GdkEventButton* event,
                                      BrowserWindowOsrGtk* self) {
   REQUIRE_MAIN_THREAD();
+  if (event->button == 1 && event->type == GDK_BUTTON_PRESS) {
+    gtk_widget_grab_focus(widget);
+  }
+  self->UpdateTouchpadMode(self->touchpad_focused_);
+  if (self->touchpad_emulator_.enabled()) {
+    return TRUE;
+  }
+  if (self->pointer_touch_emulator_.enabled()) {
+    if (!gdk_event_get_pointer_emulated(reinterpret_cast<GdkEvent*>(event)) &&
+        event->button == 1 &&
+        (event->type == GDK_BUTTON_PRESS ||
+         event->type == GDK_BUTTON_RELEASE)) {
+      self->SendPointerTouchEvent(
+          event->type == GDK_BUTTON_PRESS ? CEF_TET_PRESSED : CEF_TET_RELEASED,
+          event->x, event->y);
+    }
+    return TRUE;
+  }
 
   if (!self->browser_.get()) {
     return TRUE;
@@ -1536,7 +924,15 @@ gint BrowserWindowOsrGtk::ClickEvent(GtkWidget* widget,
       break;
   }
 
+#if CEF_API_ADDED(15800)
+  const CefPoint screen(DeviceToLogical(event->x_root, device_scale_factor),
+                        DeviceToLogical(event->y_root, device_scale_factor));
+  host->SendMouseEvent(MakeOsrMouseInputEvent(
+      mouse_event, screen, mouse_up ? CEF_MOUSE_EVENT_UP : CEF_MOUSE_EVENT_DOWN,
+      button_type, click_count));
+#else
   host->SendMouseClickEvent(mouse_event, button_type, mouse_up, click_count);
+#endif
 
   // Save mouse event that can be a possible trigger for drag.
   if (!self->drag_context_ && button_type == MBT_LEFT) {
@@ -1555,57 +951,57 @@ gint BrowserWindowOsrGtk::KeyEvent(GtkWidget* widget,
                                    GdkEventKey* event,
                                    BrowserWindowOsrGtk* self) {
   REQUIRE_MAIN_THREAD();
+  self->UpdateTouchpadMode(self->touchpad_focused_);
 
   if (!self->browser_.get()) {
     return TRUE;
   }
 
+#if CEF_API_ADDED(15800)
   CefRefPtr<CefBrowserHost> host = self->browser_->GetHost();
 
-  // Based on WebKeyboardEventBuilder::Build from
-  // content/browser/renderer_host/input/web_input_event_builders_gtk.cc.
-  CefKeyEvent key_event;
-  KeyboardCode windows_key_code = GdkEventToWindowsKeyCode(event);
-  key_event.windows_key_code =
-      GetWindowsKeyCodeWithoutLocation(windows_key_code);
-  key_event.native_key_code = event->hardware_keycode;
-
-  key_event.modifiers = GetCefStateModifiers(event->state);
-  if (event->keyval >= GDK_KP_Space && event->keyval <= GDK_KP_9) {
-    key_event.modifiers |= EVENTFLAG_IS_KEY_PAD;
+  // GTK OSR supports X11 and Wayland. Keep all toolkit objects and
+  // source keymap interpretation here; only the portable payload crosses CEF.
+#if defined(CEF_TESTS_USE_X11)
+  if (event->type == GDK_KEY_RELEASE &&
+      GDK_IS_X11_DISPLAY(gdk_window_get_display(event->window))) {
+    // Only X11 represents repeat with a synthetic release/press pair. Wayland
+    // emits repeated presses, and every release must clear the pressed state.
+    GdkEvent* next = gdk_event_peek();
+    const bool repeat_release =
+        next && next->type == GDK_KEY_PRESS &&
+        next->key.window == event->window &&
+        next->key.hardware_keycode == event->hardware_keycode &&
+        next->key.time == event->time;
+    if (next) {
+      gdk_event_free(next);
+    }
+    if (repeat_release) {
+      return TRUE;
+    }
   }
-  if (key_event.modifiers & EVENTFLAG_ALT_DOWN) {
-    key_event.is_system_key = true;
+#endif  // defined(CEF_TESTS_USE_X11)
+  bool repeat = false;
+  {
+    base::AutoLock lock(self->lock_);
+    if (event->type == GDK_KEY_PRESS) {
+      repeat = !self->pressed_keycodes_.insert(event->hardware_keycode).second;
+    } else {
+      self->pressed_keycodes_.erase(event->hardware_keycode);
+    }
   }
-
-  if (windows_key_code == VKEY_RETURN) {
-    // We need to treat the enter key as a key press of character \r.  This
-    // is apparently just how webkit handles it and what it expects.
-    key_event.unmodified_character = '\r';
-  } else {
-    // FIXME: fix for non BMP chars
-    key_event.unmodified_character =
-        static_cast<int>(gdk_keyval_to_unicode(event->keyval));
+  std::vector<CefKeyboardInputEvent> events;
+  if (!KeyboardInputEventsFromGdkEvent(event, repeat, events)) {
+    return FALSE;
   }
-
-  // If ctrl key is pressed down, then control character shall be input.
-  if (key_event.modifiers & EVENTFLAG_CONTROL_DOWN) {
-    key_event.character = GetControlCharacter(
-        windows_key_code, key_event.modifiers & EVENTFLAG_SHIFT_DOWN);
-  } else {
-    key_event.character = key_event.unmodified_character;
+  for (const auto& input : events) {
+    host->SendKeyboardEvent(input);
   }
-
-  if (event->type == GDK_KEY_PRESS) {
-    key_event.type = KEYEVENT_RAWKEYDOWN;
-    host->SendKeyEvent(key_event);
-    key_event.type = KEYEVENT_CHAR;
-    host->SendKeyEvent(key_event);
-  } else {
-    key_event.type = KEYEVENT_KEYUP;
-    host->SendKeyEvent(key_event);
-  }
-
+#else
+  // Supporting the legacy keyboard API here would require maintaining copies
+  // of Chromium's key mapping tables. Use the unified API instead.
+  NOTIMPLEMENTED();
+#endif  // CEF_API_ADDED(15800)
   return TRUE;
 }
 
@@ -1613,6 +1009,10 @@ gint BrowserWindowOsrGtk::KeyEvent(GtkWidget* widget,
 gint BrowserWindowOsrGtk::MoveEvent(GtkWidget* widget,
                                     GdkEventMotion* event,
                                     BrowserWindowOsrGtk* self) {
+  self->UpdateTouchpadMode(self->touchpad_focused_);
+  if (self->touchpad_emulator_.enabled()) {
+    return TRUE;
+  }
   if (!self->browser_.get()) {
     return TRUE;
   }
@@ -1621,13 +1021,17 @@ gint BrowserWindowOsrGtk::MoveEvent(GtkWidget* widget,
 
   gint x, y;
   GdkModifierType state;
+  auto* native_event = reinterpret_cast<GdkEvent*>(event);
 
-  if (event->is_hint) {
+  if (event->type == GDK_MOTION_NOTIFY && event->is_hint) {
     gdk_window_get_pointer(event->window, &x, &y, &state);
   } else {
-    x = (gint)event->x;
-    y = (gint)event->y;
-    state = (GdkModifierType)event->state;
+    // Crossing events have a different layout from motion events.
+    gdouble event_x = 0, event_y = 0;
+    gdk_event_get_coords(native_event, &event_x, &event_y);
+    gdk_event_get_state(native_event, &state);
+    x = event_x;
+    y = event_y;
     if (x == 0 && y == 0) {
       // Invalid coordinates of (0,0) appear from time to time in
       // enter-notify-event and leave-notify-event events. Sending them may
@@ -1642,6 +1046,14 @@ gint BrowserWindowOsrGtk::MoveEvent(GtkWidget* widget,
     device_scale_factor = self->device_scale_factor_;
   }
 
+  if (self->pointer_touch_emulator_.enabled()) {
+    if (event->type == GDK_MOTION_NOTIFY &&
+        !gdk_event_get_pointer_emulated(native_event)) {
+      self->SendPointerTouchEvent(CEF_TET_MOVED, x, y);
+    }
+    return TRUE;
+  }
+
   CefMouseEvent mouse_event;
   mouse_event.x = x;
   mouse_event.y = y;
@@ -1650,7 +1062,25 @@ gint BrowserWindowOsrGtk::MoveEvent(GtkWidget* widget,
   mouse_event.modifiers = GetCefStateModifiers(state);
 
   bool mouse_leave = (event->type == GDK_LEAVE_NOTIFY);
+#if CEF_API_ADDED(15800)
+  gdouble root_x = 0, root_y = 0;
+  if (event->type == GDK_MOTION_NOTIFY && event->is_hint) {
+    gint origin_x = 0, origin_y = 0;
+    gdk_window_get_origin(event->window, &origin_x, &origin_y);
+    root_x = origin_x + x;
+    root_y = origin_y + y;
+  } else {
+    gdk_event_get_root_coords(native_event, &root_x, &root_y);
+  }
+  const CefPoint screen(DeviceToLogical(root_x, device_scale_factor),
+                        DeviceToLogical(root_y, device_scale_factor));
+  const auto type = mouse_leave                       ? CEF_MOUSE_EVENT_LEAVE
+                    : event->type == GDK_ENTER_NOTIFY ? CEF_MOUSE_EVENT_ENTER
+                                                      : CEF_MOUSE_EVENT_MOVE;
+  host->SendMouseEvent(MakeOsrMouseInputEvent(mouse_event, screen, type));
+#else
   host->SendMouseMoveEvent(mouse_event, mouse_leave);
+#endif
 
   // Save mouse event that can be a possible trigger for drag.
   if (!self->drag_context_ &&
@@ -1670,10 +1100,62 @@ gint BrowserWindowOsrGtk::ScrollEvent(GtkWidget* widget,
                                       GdkEventScroll* event,
                                       BrowserWindowOsrGtk* self) {
   REQUIRE_MAIN_THREAD();
+  self->UpdateTouchpadMode(self->touchpad_focused_);
+  if (self->touchpad_emulator_.enabled()) {
+    return TRUE;
+  }
 
   if (!self->browser_.get()) {
     return TRUE;
   }
+
+  if (self->pointer_touch_emulator_.enabled() &&
+      !(event->state & GDK_CONTROL_MASK)) {
+    if (gdk_event_is_scroll_stop_event(reinterpret_cast<GdkEvent*>(event))) {
+      self->EndPointerTouchScroll();
+      return TRUE;
+    }
+    double dx = 0, dy = 0;
+    switch (event->direction) {
+      case GDK_SCROLL_UP:
+        dy = -1;
+        break;
+      case GDK_SCROLL_DOWN:
+        dy = 1;
+        break;
+      case GDK_SCROLL_LEFT:
+        dx = -1;
+        break;
+      case GDK_SCROLL_RIGHT:
+        dx = 1;
+        break;
+      case GDK_SCROLL_SMOOTH:
+        gdk_event_get_scroll_deltas(reinterpret_cast<GdkEvent*>(event), &dx,
+                                    &dy);
+        break;
+    }
+    const int width = gtk_widget_get_allocated_width(widget);
+    const int height = gtk_widget_get_allocated_height(widget);
+    if (width > 0 && height > 0) {
+      self->SendTouchpadEvents(self->pointer_touch_emulator_.Scroll(
+          event->x / width, event->y / height, -dx * 40 / width,
+          -dy * 40 / height));
+      if (self->pointer_touch_emulator_.scrolling()) {
+        if (self->pointer_touch_scroll_source_) {
+          g_source_remove(self->pointer_touch_scroll_source_);
+        }
+        self->pointer_touch_scroll_source_ = g_timeout_add(
+            kPointerTouchScrollTimeoutMs,
+            &BrowserWindowOsrGtk::PointerTouchScrollTimeout, self);
+        if (!self->pointer_touch_scroll_source_) {
+          self->EndPointerTouchScroll();
+        }
+      }
+    }
+    return TRUE;
+  }
+
+  self->EndPointerTouchScroll();
 
   CefRefPtr<CefBrowserHost> host = self->browser_->GetHost();
 
@@ -1687,6 +1169,51 @@ gint BrowserWindowOsrGtk::ScrollEvent(GtkWidget* widget,
   mouse_event.x = event->x;
   mouse_event.y = event->y;
   self->ApplyPopupOffset(mouse_event.x, mouse_event.y);
+#if CEF_API_ADDED(15800)
+  mouse_event.modifiers = GetCefStateModifiers(event->state);
+  auto input =
+      MakeOsrWheelInputEvent(mouse_event, event->x_root / device_scale_factor,
+                             event->y_root / device_scale_factor);
+  // Apply the integer popup offset while retaining the native subpixel point.
+  input.x = (event->x + mouse_event.x - static_cast<int>(event->x)) /
+            device_scale_factor;
+  input.y = (event->y + mouse_event.y - static_cast<int>(event->y)) /
+            device_scale_factor;
+  switch (event->direction) {
+    case GDK_SCROLL_UP:
+      input.wheel_ticks_y = 1;
+      break;
+    case GDK_SCROLL_DOWN:
+      input.wheel_ticks_y = -1;
+      break;
+    case GDK_SCROLL_LEFT:
+      input.wheel_ticks_x = 1;
+      break;
+    case GDK_SCROLL_RIGHT:
+      input.wheel_ticks_x = -1;
+      break;
+    case GDK_SCROLL_SMOOTH: {
+      gdouble dx = 0, dy = 0;
+      if (!gdk_event_get_scroll_deltas(reinterpret_cast<GdkEvent*>(event), &dx,
+                                       &dy)) {
+        return TRUE;
+      }
+      input.wheel_ticks_x = -dx;
+      input.wheel_ticks_y = -dy;
+      // GTK sends a zero-delta stop event for smooth scrolling sequences.
+      if (gdk_event_is_scroll_stop_event(reinterpret_cast<GdkEvent*>(event))) {
+        input.phase = CEF_WHEEL_PHASE_ENDED;
+      }
+      break;
+    }
+  }
+  input.delta_x = input.wheel_ticks_x * 40.f;
+  input.delta_y = input.wheel_ticks_y * 40.f;
+  input.delta_units = event->direction == GDK_SCROLL_SMOOTH
+                          ? CEF_GESTURE_SCROLL_PRECISE_PIXEL
+                          : CEF_GESTURE_SCROLL_PIXEL;
+  host->SendWheelEvent(input);
+#else
   DeviceToLogical(mouse_event, device_scale_factor);
   mouse_event.modifiers = GetCefStateModifiers(event->state);
   mouse_event.modifiers |= EVENTFLAG_PRECISION_SCROLLING_DELTA;
@@ -1707,13 +1234,231 @@ gint BrowserWindowOsrGtk::ScrollEvent(GtkWidget* widget,
     case GDK_SCROLL_RIGHT:
       deltaX = -scrollbarPixelsPerGtkTick;
       break;
-    case GDK_SCROLL_SMOOTH:
-      NOTIMPLEMENTED();
+    case GDK_SCROLL_SMOOTH: {
+      // Touchpads and high-resolution wheels report fractional deltas in
+      // units of scroll ticks, with positive values meaning down/right.
+      gdouble dx = 0, dy = 0;
+      if (!gdk_event_get_scroll_deltas(reinterpret_cast<GdkEvent*>(event), &dx,
+                                       &dy)) {
+        return TRUE;
+      }
+      deltaX = static_cast<int>(std::lround(-dx * scrollbarPixelsPerGtkTick));
+      deltaY = static_cast<int>(std::lround(-dy * scrollbarPixelsPerGtkTick));
+      if (deltaX == 0 && deltaY == 0) {
+        return TRUE;
+      }
       break;
+    }
   }
 
   host->SendMouseWheelEvent(mouse_event, deltaX, deltaY);
+#endif  // CEF_API_ADDED(15800)
   return TRUE;
+}
+
+#if CEF_API_ADDED(15800)
+// GTK reports pinch scale relative to the beginning of the sequence; Chromium
+// expects the multiplicative change for each update.
+gboolean BrowserWindowOsrGtk::GestureEvent(GtkWidget*,
+                                           GdkEvent* event,
+                                           BrowserWindowOsrGtk* self) {
+  REQUIRE_MAIN_THREAD();
+  self->UpdateTouchpadMode(self->touchpad_focused_);
+  if (self->touchpad_emulator_.enabled()) {
+    return TRUE;
+  }
+  if (event->type != GDK_TOUCHPAD_PINCH || !self->browser_) {
+    return FALSE;
+  }
+  self->EndPointerTouchScroll();
+  self->SendTouchpadEvents(self->pointer_touch_emulator_.Cancel());
+  const auto& pinch = event->touchpad_pinch;
+  CefGestureInputEvent input;
+  switch (pinch.phase) {
+    case GDK_TOUCHPAD_GESTURE_PHASE_BEGIN:
+      self->pinch_scale_ = 1;
+      input.type = CEF_GESTURE_EVENT_PINCH_BEGIN;
+      break;
+    case GDK_TOUCHPAD_GESTURE_PHASE_UPDATE:
+      if (!std::isfinite(pinch.scale) || pinch.scale <= 0) {
+        return TRUE;
+      }
+      input.type = CEF_GESTURE_EVENT_PINCH_UPDATE;
+      input.scale = pinch.scale / self->pinch_scale_;
+      self->pinch_scale_ = pinch.scale;
+      break;
+    case GDK_TOUCHPAD_GESTURE_PHASE_END:
+    case GDK_TOUCHPAD_GESTURE_PHASE_CANCEL:
+      input.type = CEF_GESTURE_EVENT_PINCH_END;
+      self->pinch_scale_ = 1;
+      break;
+    default:
+      return FALSE;
+  }
+  const float scale = self->GetDeviceScaleFactor();
+  int x = pinch.x, y = pinch.y;
+  self->ApplyPopupOffset(x, y);
+  input.x = DeviceToLogical(x, scale);
+  input.y = DeviceToLogical(y, scale);
+  input.screen_x = DeviceToLogical(pinch.x_root, scale);
+  input.screen_y = DeviceToLogical(pinch.y_root, scale);
+  input.modifiers = GetCefStateModifiers(pinch.state);
+  input.source_device = CEF_GESTURE_DEVICE_TOUCHPAD;
+  input.primary_pointer_type = CEF_POINTER_TYPE_TOUCH;
+  input.needs_wheel_event = 1;
+  self->browser_->GetHost()->SendGestureEvent(input);
+  return TRUE;
+}
+#endif
+
+void BrowserWindowOsrGtk::OnBrowserCreated(CefRefPtr<CefBrowser> browser) {
+  BrowserWindow::OnBrowserCreated(browser);
+  ScopedGdkThreadsEnter scoped_gdk_threads;
+  UpdateTouchpadMode(gtk_widget_has_focus(widget_));
+}
+
+void BrowserWindowOsrGtk::UpdateTouchpadMode(bool focused) {
+  touchpad_focused_ = focused;
+  const bool requested =
+      focused && browser_ && MainContext::Get()->TouchEventsEnabled();
+  if (requested && !touchpad_ && !touchpad_attempted_) {
+    touchpad_attempted_ = true;
+    auto reader = std::make_unique<OsrTouchpadLinux>(
+        [this](const std::optional<OsrTouchpadFrame>& frame) {
+          SendTouchpadEvents(touchpad_emulator_.ProcessFrame(frame));
+        });
+    if (reader->Open()) {
+      touchpad_source_ = g_unix_fd_add(
+          reader->fd(),
+          static_cast<GIOCondition>(G_IO_IN | G_IO_HUP | G_IO_ERR),
+          &BrowserWindowOsrGtk::TouchpadReady, this);
+      if (touchpad_source_) {
+        touchpad_ = std::move(reader);
+      }
+    }
+  }
+  auto* keymap = gdk_keymap_get_for_display(gtk_widget_get_display(widget_));
+  const bool caps_lock = gdk_keymap_get_caps_lock_state(keymap);
+  if (requested && caps_lock && !touchpad_ && !touchpad_warning_) {
+    touchpad_warning_ = true;
+    LOG(WARNING)
+        << "No readable full-multitouch touchpad in /dev/input; using "
+           "single-touch pointer emulation. Check input-device permissions "
+           "for raw multitouch support.";
+  }
+  const bool enabled = requested && caps_lock && touchpad_;
+  const bool fallback = requested && caps_lock && !touchpad_;
+  float scale;
+  {
+    base::AutoLock lock(lock_);
+    scale = device_scale_factor_;
+  }
+  if (!fallback) {
+    EndPointerTouchScroll();
+    SendTouchpadEvents(pointer_touch_emulator_.SetEnabled(false));
+  }
+  if (!enabled) {
+    SendTouchpadEvents(touchpad_emulator_.SetEnabled(false));
+  }
+  if ((enabled && !touchpad_emulator_.enabled()) ||
+      (fallback && !pointer_touch_emulator_.enabled())) {
+    for (auto& touch : touch_state_.Cancel()) {
+      DeviceToLogical(touch, scale);
+      browser_->GetHost()->SendTouchEvent(touch);
+    }
+  }
+  SendTouchpadEvents(touchpad_emulator_.SetEnabled(enabled));
+  SendTouchpadEvents(pointer_touch_emulator_.SetEnabled(fallback));
+  if (!requested) {
+    if (touchpad_source_) {
+      g_source_remove(touchpad_source_);
+      touchpad_source_ = 0;
+    }
+    touchpad_.reset();
+    touchpad_emulator_.ProcessFrame(OsrTouchpadFrame());
+    touchpad_attempted_ = false;
+    touchpad_warning_ = false;
+  }
+}
+
+void BrowserWindowOsrGtk::SendPointerTouchEvent(cef_touch_event_type_t type,
+                                                double x,
+                                                double y) {
+  const int width = gtk_widget_get_allocated_width(widget_);
+  const int height = gtk_widget_get_allocated_height(widget_);
+  if (width > 0 && height > 0) {
+    if (type == CEF_TET_PRESSED) {
+      EndPointerTouchScroll();
+    }
+    SendTouchpadEvents(
+        pointer_touch_emulator_.Pointer(type, x / width, y / height));
+  }
+}
+
+void BrowserWindowOsrGtk::EndPointerTouchScroll() {
+  if (pointer_touch_scroll_source_) {
+    g_source_remove(pointer_touch_scroll_source_);
+    pointer_touch_scroll_source_ = 0;
+  }
+  SendTouchpadEvents(pointer_touch_emulator_.EndScroll());
+}
+
+// static
+gboolean BrowserWindowOsrGtk::PointerTouchScrollTimeout(gpointer data) {
+  auto* self = static_cast<BrowserWindowOsrGtk*>(data);
+  ScopedGdkThreadsEnter scoped_gdk_threads;
+  self->pointer_touch_scroll_source_ = 0;
+  self->SendTouchpadEvents(self->pointer_touch_emulator_.EndScroll());
+  return G_SOURCE_REMOVE;
+}
+
+void BrowserWindowOsrGtk::SendTouchpadEvents(
+    const std::vector<CefTouchEvent>& events) {
+  if (!browser_ || events.empty()) {
+    return;
+  }
+  float scale;
+  {
+    base::AutoLock lock(lock_);
+    scale = device_scale_factor_;
+  }
+  auto* keymap = gdk_keymap_get_for_display(gtk_widget_get_display(widget_));
+  for (auto event : events) {
+    MapTouchpadToView(event, gtk_widget_get_allocated_width(widget_),
+                      gtk_widget_get_allocated_height(widget_), scale);
+    event.modifiers =
+        GetCefStateModifiers(gdk_keymap_get_modifier_state(keymap));
+    if (touch_state_.Update(
+            event.id, event,
+            IsOverPopupWidget(static_cast<int>(std::floor(event.x)),
+                              static_cast<int>(std::floor(event.y))),
+            GetPopupXOffset(), GetPopupYOffset())) {
+      DeviceToLogical(event, scale);
+      browser_->GetHost()->SendTouchEvent(event);
+    }
+  }
+}
+
+// static
+gboolean BrowserWindowOsrGtk::TouchpadReady(gint fd,
+                                            GIOCondition condition,
+                                            gpointer data) {
+  auto* self = static_cast<BrowserWindowOsrGtk*>(data);
+  ScopedGdkThreadsEnter scoped_gdk_threads;
+  self->UpdateTouchpadMode(self->touchpad_focused_);
+  if (!self->touchpad_) {
+    return G_SOURCE_REMOVE;
+  }
+  if ((condition & (G_IO_HUP | G_IO_ERR)) || !self->touchpad_->Read()) {
+    self->SendTouchpadEvents(
+        self->touchpad_emulator_.ProcessFrame(std::nullopt));
+    self->SendTouchpadEvents(self->touchpad_emulator_.SetEnabled(false));
+    self->touchpad_source_ = 0;
+    self->touchpad_.reset();
+    self->UpdateTouchpadMode(self->touchpad_focused_);
+    return G_SOURCE_REMOVE;
+  }
+  return G_SOURCE_CONTINUE;
 }
 
 // static
@@ -1721,10 +1466,35 @@ gint BrowserWindowOsrGtk::FocusEvent(GtkWidget* widget,
                                      GdkEventFocus* event,
                                      BrowserWindowOsrGtk* self) {
   // May be called on the main thread and the UI thread.
+  self->UpdateTouchpadMode(event->in == TRUE);
+  if (!event->in) {
+    base::AutoLock lock(self->lock_);
+    self->pressed_keycodes_.clear();
+  }
   if (self->browser_.get()) {
+    if (!event->in) {
+      float scale;
+      {
+        base::AutoLock lock(self->lock_);
+        scale = self->device_scale_factor_;
+      }
+      for (auto& touch : self->touch_state_.Cancel()) {
+        DeviceToLogical(touch, scale);
+        self->browser_->GetHost()->SendTouchEvent(touch);
+      }
+    }
     self->browser_->GetHost()->SetFocus(event->in == TRUE);
   }
   return TRUE;
+}
+
+// static
+gboolean BrowserWindowOsrGtk::PointerGrabBroken(GtkWidget*,
+                                                GdkEventGrabBroken*,
+                                                BrowserWindowOsrGtk* self) {
+  self->EndPointerTouchScroll();
+  self->SendTouchpadEvents(self->pointer_touch_emulator_.Cancel());
+  return FALSE;
 }
 
 // static
@@ -1732,6 +1502,10 @@ gboolean BrowserWindowOsrGtk::TouchEvent(GtkWidget* widget,
                                          GdkEventTouch* event,
                                          BrowserWindowOsrGtk* self) {
   REQUIRE_MAIN_THREAD();
+  if (self->touchpad_emulator_.enabled() ||
+      self->pointer_touch_emulator_.enabled()) {
+    return TRUE;
+  }
 
   if (!self->browser_.get()) {
     return TRUE;
@@ -1756,6 +1530,9 @@ gboolean BrowserWindowOsrGtk::TouchEvent(GtkWidget* widget,
     case GDK_TOUCH_END:
       touch_event.type = CEF_TET_RELEASED;
       break;
+    case GDK_TOUCH_CANCEL:
+      touch_event.type = CEF_TET_CANCELLED;
+      break;
     default:
       return TRUE;
   }
@@ -1766,8 +1543,15 @@ gboolean BrowserWindowOsrGtk::TouchEvent(GtkWidget* widget,
   touch_event.radius_y = 0;
   touch_event.rotation_angle = 0;
   touch_event.pressure = 0;
-  DeviceToLogical(touch_event, device_scale_factor);
   touch_event.modifiers = GetCefStateModifiers(event->state);
+  if (!self->touch_state_.Update(
+          reinterpret_cast<uintptr_t>(event->sequence), touch_event,
+          self->IsOverPopupWidget(static_cast<int>(std::floor(event->x)),
+                                  static_cast<int>(std::floor(event->y))),
+          self->GetPopupXOffset(), self->GetPopupYOffset())) {
+    return TRUE;
+  }
+  DeviceToLogical(touch_event, device_scale_factor);
 
   host->SendTouchEvent(touch_event);
   return TRUE;
@@ -1795,21 +1579,21 @@ void BrowserWindowOsrGtk::ApplyPopupOffset(int& x, int& y) const {
   }
 }
 
-void BrowserWindowOsrGtk::EnableGL() {
+bool BrowserWindowOsrGtk::EnableGL() {
   CEF_REQUIRE_UI_THREAD();
 
   if (gl_enabled_) {
-    return;
+    return true;
   }
 
-  ScopedGLContext scoped_gl_context(glarea_, false);
-  if (!scoped_gl_context.IsValid()) {
-    return;
+  ScopedGdkThreadsEnter scoped_gdk_threads;
+  if (!surface_ || !surface_->MakeCurrent()) {
+    return false;
   }
 
-  renderer_.Initialize();
-
-  gl_enabled_ = true;
+  gl_enabled_ = renderer_.Initialize();
+  surface_->ReleaseCurrent();
+  return gl_enabled_;
 }
 
 void BrowserWindowOsrGtk::DisableGL() {
@@ -1819,12 +1603,12 @@ void BrowserWindowOsrGtk::DisableGL() {
     return;
   }
 
-  ScopedGLContext scoped_gl_context(glarea_, false);
-  if (!scoped_gl_context.IsValid()) {
-    return;
+  ScopedGdkThreadsEnter scoped_gdk_threads;
+  if (surface_->MakeCurrent()) {
+    renderer_.Cleanup();
+    surface_->ReleaseCurrent();
   }
-
-  renderer_.Cleanup();
+  surface_->Destroy();
 
   gl_enabled_ = false;
 }
@@ -1858,35 +1642,35 @@ void BrowserWindowOsrGtk::RegisterDragDrop() {
   // Default values for drag threshold are set to 8 pixels in both GTK and
   // Chromium, but doesn't work as expected.
   // --OFF--
-  // gtk_drag_source_set(glarea_, GDK_BUTTON1_MASK, nullptr, 0,
+  // gtk_drag_source_set(widget_, GDK_BUTTON1_MASK, nullptr, 0,
   // GDK_ACTION_COPY);
 
   // Source widget events.
-  g_signal_connect(G_OBJECT(glarea_), "drag_begin",
+  g_signal_connect(G_OBJECT(widget_), "drag_begin",
                    G_CALLBACK(&BrowserWindowOsrGtk::DragBegin), this);
-  g_signal_connect(G_OBJECT(glarea_), "drag_data_get",
+  g_signal_connect(G_OBJECT(widget_), "drag_data_get",
                    G_CALLBACK(&BrowserWindowOsrGtk::DragDataGet), this);
-  g_signal_connect(G_OBJECT(glarea_), "drag_end",
+  g_signal_connect(G_OBJECT(widget_), "drag_end",
                    G_CALLBACK(&BrowserWindowOsrGtk::DragEnd), this);
 
   // Destination widget and its events.
-  gtk_drag_dest_set(glarea_, (GtkDestDefaults)0, (GtkTargetEntry*)nullptr, 0,
+  gtk_drag_dest_set(widget_, (GtkDestDefaults)0, (GtkTargetEntry*)nullptr, 0,
                     (GdkDragAction)GDK_ACTION_COPY);
-  g_signal_connect(G_OBJECT(glarea_), "drag_motion",
+  g_signal_connect(G_OBJECT(widget_), "drag_motion",
                    G_CALLBACK(&BrowserWindowOsrGtk::DragMotion), this);
-  g_signal_connect(G_OBJECT(glarea_), "drag_leave",
+  g_signal_connect(G_OBJECT(widget_), "drag_leave",
                    G_CALLBACK(&BrowserWindowOsrGtk::DragLeave), this);
-  g_signal_connect(G_OBJECT(glarea_), "drag_failed",
+  g_signal_connect(G_OBJECT(widget_), "drag_failed",
                    G_CALLBACK(&BrowserWindowOsrGtk::DragFailed), this);
-  g_signal_connect(G_OBJECT(glarea_), "drag_drop",
+  g_signal_connect(G_OBJECT(widget_), "drag_drop",
                    G_CALLBACK(&BrowserWindowOsrGtk::DragDrop), this);
-  g_signal_connect(G_OBJECT(glarea_), "drag_data_received",
+  g_signal_connect(G_OBJECT(widget_), "drag_data_received",
                    G_CALLBACK(&BrowserWindowOsrGtk::DragDataReceived), this);
 }
 
 void BrowserWindowOsrGtk::UnregisterDragDrop() {
   ScopedGdkThreadsEnter scoped_gdk_threads;
-  gtk_drag_dest_unset(glarea_);
+  gtk_drag_dest_unset(widget_);
   // Drag events are unregistered in OnBeforeClose by calling
   // g_signal_handlers_disconnect_matched.
 }
@@ -2021,8 +1805,7 @@ gboolean BrowserWindowOsrGtk::DragMotion(GtkWidget* widget,
     device_scale_factor = self->device_scale_factor_;
   }
 
-  // MoveEvent is never called during drag & drop, so must call
-  // SendMouseMoveEvent here.
+  // MoveEvent is never called during drag & drop, so send a mouse move here.
   CefMouseEvent mouse_event;
   mouse_event.x = x;
   mouse_event.y = y;
@@ -2031,7 +1814,17 @@ gboolean BrowserWindowOsrGtk::DragMotion(GtkWidget* widget,
   DeviceToLogical(mouse_event, device_scale_factor);
   if (self->browser_) {
     bool mouse_leave = self->drag_leave_;
+#if CEF_API_ADDED(15800)
+    gint origin_x = 0, origin_y = 0;
+    gdk_window_get_origin(gtk_widget_get_window(widget), &origin_x, &origin_y);
+    const CefPoint screen(DeviceToLogical(origin_x + x, device_scale_factor),
+                          DeviceToLogical(origin_y + y, device_scale_factor));
+    self->browser_->GetHost()->SendMouseEvent(MakeOsrMouseInputEvent(
+        mouse_event, screen,
+        mouse_leave ? CEF_MOUSE_EVENT_LEAVE : CEF_MOUSE_EVENT_MOVE));
+#else
     self->browser_->GetHost()->SendMouseMoveEvent(mouse_event, mouse_leave);
+#endif
   }
 
   // Mouse event.
@@ -2055,7 +1848,7 @@ gboolean BrowserWindowOsrGtk::DragMotion(GtkWidget* widget,
   }
 
   // Update GTK drag status.
-  if (widget == self->glarea_) {
+  if (widget == self->widget_) {
     gdk_drag_status(drag_context, GDK_ACTION_COPY, time);
     if (self->drag_leave_) {
       self->drag_leave_ = false;

@@ -6,41 +6,48 @@
 
 #import <AppKit/NSAccessibility.h>
 #include <Cocoa/Cocoa.h>
-#include <OpenGL/gl.h>
+#import <QuartzCore/CAMetalLayer.h>
 #import <objc/runtime.h>
 
+#include <cmath>
 #include <optional>
+#include <utility>
 
 #include "include/base/cef_logging.h"
+#include "include/cef_input_event_utils.h"
 #include "include/cef_parser.h"
 #include "include/views/cef_display.h"
 #include "include/wrapper/cef_closure_task.h"
 #include "myapp/cefclient/browser/bytes_write_handler.h"
 #include "myapp/cefclient/browser/main_context.h"
-#include "myapp/cefclient/browser/osr_accessibility_helper.h"
-#include "myapp/cefclient/browser/osr_accessibility_node.h"
-#include "myapp/cefclient/browser/text_input_client_osr_mac.h"
 #include "myapp/cefclient/browser/util_mac.h"
 #include "myapp/shared/browser/geometry_util.h"
 #include "myapp/shared/browser/main_message_loop.h"
+#include "myapp/shared/browser/osr_accessibility_helper.h"
+#include "myapp/shared/browser/osr_accessibility_node.h"
+#include "myapp/shared/browser/osr_begin_frame_timer_mac.h"
+#include "myapp/shared/browser/osr_input_util.h"
+#include "myapp/shared/browser/osr_renderer_metal.h"
+#include "myapp/shared/browser/text_input_client_osr_mac.h"
 
-// Begin disable NSOpenGL deprecation warnings.
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-
-@interface BrowserOpenGLView
-    : NSOpenGLView <NSDraggingSource, NSDraggingDestination, NSAccessibility> {
+@interface BrowserOsrView
+    : NSView <NSDraggingSource, NSDraggingDestination, NSAccessibility> {
  @private
   NSTrackingArea* tracking_area_;
   client::BrowserWindowOsrMac* browser_window_;
-  client::OsrRenderer* renderer_;
+  client::OsrRendererMetal* renderer_;
   NSPoint last_mouse_pos_;
   NSPoint cur_mouse_pos_;
   bool rotating_;
+  bool display_pending_;
 
   bool was_last_mouse_down_on_view_;
 
   float device_scale_factor_;
+
+  client::OsrTouchInputState touch_state_;
+  NSMutableDictionary* touch_ids_;
+  uint64_t next_touch_id_;
 
   // Drag and drop.
   CefRefPtr<CefDragData> current_drag_data_;
@@ -60,60 +67,61 @@
   id endWheelMonitor_;
 }
 
-@end  // @interface BrowserOpenGLView
+- (void)requestDisplay;
+- (void)updateDrawableSize;
+- (void)cancelTouchEvents;
+- (void)setTouchEmulationEnabled:(BOOL)enabled;
+@end  // @interface BrowserOsrView
 
 namespace {
 
 NSString* const kCEFDragDummyPboardType = @"org.CEF.drag-dummy-type";
 NSString* const kNSURLTitlePboardType = @"public.url-name";
 
-class ScopedGLContext {
- public:
-  ScopedGLContext(BrowserOpenGLView* view, bool swap_buffers)
-      : swap_buffers_(swap_buffers) {
-    context_ = [view openGLContext];
-    [context_ makeCurrentContext];
-  }
-  ~ScopedGLContext() {
-    [NSOpenGLContext clearCurrentContext];
-    if (swap_buffers_) {
-      [context_ flushBuffer];
-    }
-  }
-
-  NSOpenGLContext* context() const { return context_; }
-
- private:
-  NSOpenGLContext* context_;
-  const bool swap_buffers_;
-};
-
 NSPoint ConvertPointFromWindowToScreen(NSWindow* window, NSPoint point) {
   NSRect point_rect = NSMakeRect(point.x, point.y, 0, 0);
   return [window convertRectToScreen:point_rect].origin;
 }
 
+#if CEF_API_ADDED(15800)
+cef_wheel_event_phase_t WheelPhaseFromNSEventPhase(NSEventPhase phase) {
+  uint32_t result = CEF_WHEEL_PHASE_NONE;
+  for (const auto& entry :
+       {std::pair{NSEventPhaseBegan, CEF_WHEEL_PHASE_BEGAN},
+        std::pair{NSEventPhaseStationary, CEF_WHEEL_PHASE_STATIONARY},
+        std::pair{NSEventPhaseChanged, CEF_WHEEL_PHASE_CHANGED},
+        std::pair{NSEventPhaseEnded, CEF_WHEEL_PHASE_ENDED},
+        std::pair{NSEventPhaseCancelled, CEF_WHEEL_PHASE_CANCELLED},
+        std::pair{NSEventPhaseMayBegin, CEF_WHEEL_PHASE_MAY_BEGIN}}) {
+    if (phase & entry.first) {
+      result |= entry.second;
+    }
+  }
+  return static_cast<cef_wheel_event_phase_t>(result);
+}
+#endif
+
 }  // namespace
 
-@implementation BrowserOpenGLView
+@implementation BrowserOsrView
 
 - (id)initWithFrame:(NSRect)frame
     andBrowserWindow:(client::BrowserWindowOsrMac*)browser_window
-         andRenderer:(client::OsrRenderer*)renderer {
-  NSOpenGLPixelFormat* pixelFormat = [[NSOpenGLPixelFormat alloc]
-      initWithAttributes:(NSOpenGLPixelFormatAttribute[]){
-                             NSOpenGLPFADoubleBuffer, NSOpenGLPFADepthSize, 32,
-                             0}];
-#if !__has_feature(objc_arc)
-  [pixelFormat autorelease];
-#endif  // !__has_feature(objc_arc)
-
-  if (self = [super initWithFrame:frame pixelFormat:pixelFormat]) {
+         andRenderer:(client::OsrRendererMetal*)renderer {
+  if (self = [super initWithFrame:frame]) {
     browser_window_ = browser_window;
     renderer_ = renderer;
     rotating_ = false;
+    display_pending_ = false;
     endWheelMonitor_ = nil;
     device_scale_factor_ = 1.0f;
+    touch_ids_ = [[NSMutableDictionary alloc] init];
+    next_touch_id_ = 0;
+    // Preserve contacts when AppKit classifies a finger as resting. Otherwise
+    // it synthesizes end/begin events while the finger is still on the device.
+    self.wantsRestingTouches = YES;
+    [self setTouchEmulationEnabled:([NSEvent modifierFlags] &
+                                    NSEventModifierFlagCapsLock) != 0];
 
     tracking_area_ = [[NSTrackingArea alloc]
         initWithRect:frame
@@ -123,8 +131,16 @@ NSPoint ConvertPointFromWindowToScreen(NSWindow* window, NSPoint point) {
             userInfo:nil];
     [self addTrackingArea:tracking_area_];
 
-    // enable HiDPI buffer
-    [self setWantsBestResolutionOpenGLSurface:YES];
+    self.wantsLayer = YES;
+    CAMetalLayer* metal_layer = [CAMetalLayer layer];
+    metal_layer.device = renderer_->device();
+    metal_layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+    metal_layer.framebufferOnly = YES;
+    metal_layer.opaque = YES;
+    CGColorSpaceRef color_space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    metal_layer.colorspace = color_space;
+    CGColorSpaceRelease(color_space);
+    self.layer = metal_layer;
 
     [self resetDragDrop];
 
@@ -138,11 +154,10 @@ NSPoint ConvertPointFromWindowToScreen(NSWindow* window, NSPoint point) {
 }
 
 - (void)dealloc {
-  [[NSNotificationCenter defaultCenter]
-      removeObserver:self
-                name:NSWindowDidChangeBackingPropertiesNotification
-              object:nil];
+  [self detach];
+  [[NSNotificationCenter defaultCenter] removeObserver:self];
 #if !__has_feature(objc_arc)
+  [touch_ids_ release];
   if (text_input_context_osr_mac_) {
     [text_input_client_ release];
     [text_input_context_osr_mac_ release];
@@ -152,6 +167,13 @@ NSPoint ConvertPointFromWindowToScreen(NSWindow* window, NSPoint point) {
 }
 
 - (void)detach {
+  [self cancelTouchEvents];
+  [NSObject cancelPreviousPerformRequestsWithTarget:self];
+  display_pending_ = false;
+  // Clear the view's pointer before destruction notifications can reenter it.
+  auto* accessibility_helper = accessibility_helper_;
+  accessibility_helper_ = nullptr;
+  delete accessibility_helper;
   renderer_ = nullptr;
   browser_window_ = nullptr;
   if (text_input_client_) {
@@ -167,13 +189,12 @@ NSPoint ConvertPointFromWindowToScreen(NSWindow* window, NSPoint point) {
 }
 
 - (void)setFrame:(NSRect)frameRect {
-  CefRefPtr<CefBrowser> browser = [self getBrowser];
-  if (!browser.get()) {
-    return;
-  }
-
   [super setFrame:frameRect];
-  browser->GetHost()->WasResized();
+  [self updateDrawableSize];
+  CefRefPtr<CefBrowser> browser = [self getBrowser];
+  if (browser) {
+    browser->GetHost()->WasResized();
+  }
 }
 
 - (void)sendMouseClick:(NSEvent*)event
@@ -202,8 +223,16 @@ NSPoint ConvertPointFromWindowToScreen(NSWindow* window, NSPoint point) {
     return;
   }
 
+#if CEF_API_ADDED(15800)
+  const NSPoint screen = [self getScreenPointForEvent:event];
+  browser->GetHost()->SendMouseEvent(client::MakeOsrMouseInputEvent(
+      mouseEvent, CefPoint(screen.x, screen.y),
+      isUp ? CEF_MOUSE_EVENT_UP : CEF_MOUSE_EVENT_DOWN, type,
+      static_cast<int>(event.clickCount)));
+#else
   browser->GetHost()->SendMouseClickEvent(mouseEvent, type, isUp,
                                           static_cast<int>([event clickCount]));
+#endif
 }
 
 - (void)mouseDown:(NSEvent*)event {
@@ -222,6 +251,15 @@ NSPoint ConvertPointFromWindowToScreen(NSWindow* window, NSPoint point) {
 }
 
 - (void)otherMouseDown:(NSEvent*)event {
+#if CEF_API_ADDED(15800)
+  if (event.buttonNumber == 3 || event.buttonNumber == 4) {
+    [self sendMouseClick:event
+                  button:event.buttonNumber == 3 ? CEF_MOUSE_BUTTON_BACK
+                                                 : CEF_MOUSE_BUTTON_FORWARD
+                    isUp:false];
+    return;
+  }
+#endif
   [self sendMouseClick:event button:MBT_MIDDLE isUp:false];
 }
 
@@ -230,7 +268,7 @@ NSPoint ConvertPointFromWindowToScreen(NSWindow* window, NSPoint point) {
 }
 
 - (void)rightMouseUp:(NSEvent*)event {
-  if (rotating_) {
+  if (rotating_ && renderer_) {
     // End rotation effect.
     renderer_->SetSpin(0, 0);
     rotating_ = false;
@@ -241,6 +279,15 @@ NSPoint ConvertPointFromWindowToScreen(NSWindow* window, NSPoint point) {
 }
 
 - (void)otherMouseUp:(NSEvent*)event {
+#if CEF_API_ADDED(15800)
+  if (event.buttonNumber == 3 || event.buttonNumber == 4) {
+    [self sendMouseClick:event
+                  button:event.buttonNumber == 3 ? CEF_MOUSE_BUTTON_BACK
+                                                 : CEF_MOUSE_BUTTON_FORWARD
+                    isUp:true];
+    return;
+  }
+#endif
   [self sendMouseClick:event button:MBT_MIDDLE isUp:true];
 }
 
@@ -264,7 +311,20 @@ NSPoint ConvertPointFromWindowToScreen(NSWindow* window, NSPoint point) {
   CefMouseEvent mouseEvent;
   [self getMouseEvent:mouseEvent forEvent:event];
 
+#if CEF_API_ADDED(15800)
+  const NSPoint screen = [self getScreenPointForEvent:event];
+  auto input = client::MakeOsrMouseInputEvent(
+      mouseEvent, CefPoint(screen.x, screen.y),
+      event.type == NSEventTypeMouseEntered ? CEF_MOUSE_EVENT_ENTER
+                                            : CEF_MOUSE_EVENT_MOVE);
+  if (input.type == CEF_MOUSE_EVENT_MOVE) {
+    input.movement_x = static_cast<int32_t>(event.deltaX);
+    input.movement_y = static_cast<int32_t>(event.deltaY);
+  }
+  browser->GetHost()->SendMouseEvent(input);
+#else
   browser->GetHost()->SendMouseMoveEvent(mouseEvent, false);
+#endif
 }
 
 - (void)mouseDragged:(NSEvent*)event {
@@ -292,8 +352,70 @@ NSPoint ConvertPointFromWindowToScreen(NSWindow* window, NSPoint point) {
   CefMouseEvent mouseEvent;
   [self getMouseEvent:mouseEvent forEvent:event];
 
+#if CEF_API_ADDED(15800)
+  const NSPoint screen = [self getScreenPointForEvent:event];
+  browser->GetHost()->SendMouseEvent(client::MakeOsrMouseInputEvent(
+      mouseEvent, CefPoint(screen.x, screen.y), CEF_MOUSE_EVENT_LEAVE));
+#else
   browser->GetHost()->SendMouseMoveEvent(mouseEvent, true);
+#endif
 }
+
+#if CEF_API_ADDED(15800)
+- (NSPoint)getScreenPointForEvent:(NSEvent*)event {
+  return ConvertPointFromWindowToScreen(self.window, event.locationInWindow);
+}
+
+- (void)sendGesture:(NSEvent*)event smartMagnify:(bool)smart {
+  auto browser = [self getBrowser];
+  if (!browser || (client::MainContext::Get()->TouchEventsEnabled() &&
+                   (event.modifierFlags & NSEventModifierFlagCapsLock))) {
+    return;
+  }
+  CefMouseEvent mouse;
+  [self getMouseEvent:mouse forEvent:event];
+  const NSPoint screen = [self getScreenPointForEvent:event];
+  CefGestureInputEvent input;
+  input.x = mouse.x;
+  input.y = mouse.y;
+  input.screen_x = screen.x;
+  input.screen_y = screen.y;
+  input.modifiers = mouse.modifiers;
+  input.source_device = CEF_GESTURE_DEVICE_TOUCHPAD;
+  input.primary_pointer_type = CEF_POINTER_TYPE_TOUCH;
+  input.needs_wheel_event = 1;
+  if (smart) {
+    input.type = CEF_GESTURE_EVENT_DOUBLE_TAP;
+    input.tap_count = 1;
+  } else {
+    switch (event.phase) {
+      case NSEventPhaseBegan:
+        input.type = CEF_GESTURE_EVENT_PINCH_BEGIN;
+        break;
+      case NSEventPhaseChanged:
+      case NSEventPhaseStationary:
+        input.type = CEF_GESTURE_EVENT_PINCH_UPDATE;
+        input.scale = 1.0 + event.magnification;
+        break;
+      case NSEventPhaseEnded:
+      case NSEventPhaseCancelled:
+        input.type = CEF_GESTURE_EVENT_PINCH_END;
+        break;
+      default:
+        return;
+    }
+  }
+  browser->GetHost()->SendGestureEvent(input);
+}
+
+- (void)magnifyWithEvent:(NSEvent*)event {
+  [self sendGesture:event smartMagnify:false];
+}
+
+- (void)smartMagnifyWithEvent:(NSEvent*)event {
+  [self sendGesture:event smartMagnify:true];
+}
+#endif
 
 - (void)keyDown:(NSEvent*)event {
   CefRefPtr<CefBrowser> browser = [self getBrowser];
@@ -309,10 +431,23 @@ NSPoint ConvertPointFromWindowToScreen(NSWindow* window, NSPoint point) {
       // ignore it and ask the host view whether IME is active or not.
       [text_input_context_osr_mac_ handleEvent:event];
 
+#if CEF_API_ADDED(15800)
+      CefKeyboardInputEvent keyEvent;
+      // The text client still processes composition/oversized insertion when
+      // native conversion rejects the keyboard text capacity.
+      const BOOL keyEventValid = CefKeyboardInputEventFromMacEvent(
+          CAST_NSEVENT_TO_CEF_EVENT_HANDLE(event), keyEvent);
+#else
       CefKeyEvent keyEvent;
       [self getKeyEvent:keyEvent forEvent:event];
+#endif  // CEF_API_ADDED(15800)
 
+#if CEF_API_ADDED(15800)
+      [text_input_client_ HandleKeyEventAfterTextInputClient:keyEvent
+                                               keyEventValid:keyEventValid];
+#else
       [text_input_client_ HandleKeyEventAfterTextInputClient:keyEvent];
+#endif  // CEF_API_ADDED(15800)
     }
   }
 
@@ -328,14 +463,29 @@ NSPoint ConvertPointFromWindowToScreen(NSWindow* window, NSPoint point) {
 // touch-events=enabled commandline is passed and caps lock key is on.
 - (void)toggleTouchEmulation:(NSEvent*)event {
   if ([event type] == NSEventTypeFlagsChanged && [event keyCode] == 0x39) {
-    NSUInteger flags = [event modifierFlags];
-    BOOL touch_enabled = flags & NSEventModifierFlagCapsLock ? YES : NO;
-    if (touch_enabled) {
-      self.allowedTouchTypes |= NSTouchTypeMaskDirect;
-    } else {
-      self.allowedTouchTypes &= ~NSTouchTypeMaskDirect;
+    [self setTouchEmulationEnabled:([event modifierFlags] &
+                                    NSEventModifierFlagCapsLock) != 0];
+  }
+}
+
+- (void)setTouchEmulationEnabled:(BOOL)enabled {
+  if (enabled && client::MainContext::Get()->TouchEventsEnabled()) {
+    self.allowedTouchTypes = NSTouchTypeMaskIndirect;
+  } else {
+    [self cancelTouchEvents];
+    self.allowedTouchTypes = 0;
+  }
+}
+
+- (void)cancelTouchEvents {
+  auto browser = [self getBrowser];
+  for (auto& touch : touch_state_.Cancel()) {
+    client::DeviceToLogical(touch, [self getDeviceScaleFactor]);
+    if (browser) {
+      browser->GetHost()->SendTouchEvent(touch);
     }
   }
+  [touch_ids_ removeAllObjects];
 }
 
 - (cef_touch_event_type_t)getTouchPhase:(NSTouchPhase)phase {
@@ -364,49 +514,50 @@ NSPoint ConvertPointFromWindowToScreen(NSWindow* window, NSPoint point) {
   int modifiers = [self getModifiersForEvent:event];
   CefRefPtr<CefBrowser> browser = [self getBrowser];
 
+  if (!browser || !(self.allowedTouchTypes & NSTouchTypeMaskIndirect)) {
+    return;
+  }
   NSSet* touches = [event touchesMatchingPhase:phase inView:self];
 
   for (NSTouch* touch in touches) {
     // Convert NSTouch to CefTouchEvent.
     CefTouchEvent touch_event;
 
-    // NSTouch.identity is unique during the life of the touch
-    touch_event.id = static_cast<int>(touch.identity.hash);
+    // Identity implements NSCopying/isEqual: but its hash is not a unique ID.
+    NSNumber* native_id = [touch_ids_ objectForKey:touch.identity];
+    if (phase == NSTouchPhaseBegan && native_id) {
+      continue;
+    }
+    if (phase == NSTouchPhaseBegan && !native_id) {
+      native_id = [NSNumber numberWithUnsignedLongLong:next_touch_id_++];
+      [touch_ids_ setObject:native_id forKey:touch.identity];
+    }
+    if (!native_id) {
+      continue;
+    }
     touch_event.type = [self getTouchPhase:phase];
 
     NSPoint scaled_pos = [touch normalizedPosition];
-    NSSize view_size = [self bounds].size;
-
-    // Map point on Touch Device to View coordinates.
-    NSPoint touch_point = NSMakePoint(scaled_pos.x * view_size.width,
-                                      scaled_pos.y * view_size.height);
-
-    NSPoint contentLocal = [self convertPoint:touch_point fromView:nil];
-    NSPoint point;
-    point.x = contentLocal.x;
-    point.y = [self frame].size.height - contentLocal.y;  // Flip y.
-
-    // Convert to device coordinates.
-    point = [self convertPointToBackingInternal:point];
-
-    int device_x = point.x;
-    int device_y = point.y;
-
-    const float device_scale_factor = [self getDeviceScaleFactor];
-    // Convert to browser view coordinates.
-    touch_event.x = client::DeviceToLogical(device_x, device_scale_factor);
-    touch_event.y = client::DeviceToLogical(device_y, device_scale_factor);
-
-    touch_event.radius_x = 0;
-    touch_event.radius_y = 0;
-
-    touch_event.rotation_angle = 0;
-    touch_event.pressure = 0;
-
+    NSSize view_size = [self convertSizeToBacking:self.bounds.size];
+    // Normalized trackpad coordinates are already relative to the view;
+    // flip the lower-left origin without converting from window coordinates.
+    touch_event.x = scaled_pos.x * view_size.width;
+    touch_event.y = (1 - scaled_pos.y) * view_size.height;
     touch_event.modifiers = modifiers;
 
-    // Notify the browser of touch event.
-    browser->GetHost()->SendTouchEvent(touch_event);
+    const bool accepted = touch_state_.Update(
+        native_id.unsignedLongLongValue, touch_event,
+        [self isOverPopupWidgetX:static_cast<int>(std::floor(touch_event.x))
+                            andY:static_cast<int>(std::floor(touch_event.y))],
+        [self getPopupXOffset], [self getPopupYOffset]);
+    if (!accepted || phase == NSTouchPhaseEnded ||
+        phase == NSTouchPhaseCancelled) {
+      [touch_ids_ removeObjectForKey:touch.identity];
+    }
+    if (accepted) {
+      client::DeviceToLogical(touch_event, [self getDeviceScaleFactor]);
+      browser->GetHost()->SendTouchEvent(touch_event);
+    }
   }
 }
 
@@ -432,19 +583,39 @@ NSPoint ConvertPointFromWindowToScreen(NSWindow* window, NSPoint point) {
     return;
   }
 
+#if CEF_API_ADDED(15800)
+  CefKeyboardInputEvent keyEvent;
+  if (CefKeyboardInputEventFromMacEvent(CAST_NSEVENT_TO_CEF_EVENT_HANDLE(event),
+                                        keyEvent)) {
+    browser->GetHost()->SendKeyboardEvent(keyEvent);
+  }
+#else
   CefKeyEvent keyEvent;
   [self getKeyEvent:keyEvent forEvent:event];
 
   keyEvent.type = KEYEVENT_KEYUP;
   browser->GetHost()->SendKeyEvent(keyEvent);
+#endif  // CEF_API_ADDED(15800)
 }
 
 - (void)flagsChanged:(NSEvent*)event {
+#if CEF_API_ADDED(15800)
+  CefRefPtr<CefBrowser> browser = [self getBrowser];
+  CefKeyboardInputEvent keyEvent;
+  if (browser && CefKeyboardInputEventFromMacEvent(
+                     CAST_NSEVENT_TO_CEF_EVENT_HANDLE(event), keyEvent)) {
+    browser->GetHost()->SendKeyboardEvent(keyEvent);
+  }
+  if (client::MainContext::Get()->TouchEventsEnabled()) {
+    [self toggleTouchEmulation:event];
+  }
+#else
   if ([self isKeyUpEvent:event]) {
     [self keyUp:event];
   } else {
     [self keyDown:event];
   }
+#endif  // CEF_API_ADDED(15800)
 }
 
 - (void)shortCircuitScrollWheelEvent:(NSEvent*)event {
@@ -488,6 +659,41 @@ NSPoint ConvertPointFromWindowToScreen(NSWindow* window, NSPoint point) {
   CGEventRef cgEvent = [event CGEvent];
   DCHECK(cgEvent);
 
+#if CEF_API_ADDED(15800)
+  CefMouseEvent mouse;
+  [self getMouseEvent:mouse forEvent:event];
+  const NSPoint screen = [self getScreenPointForEvent:event];
+  auto input = client::MakeOsrWheelInputEvent(mouse, screen.x, screen.y);
+  NSPoint point = [self getClickPointForEvent:event];
+  point = [self convertPointToBackingInternal:point];
+  int device_x = point.x;
+  int device_y = point.y;
+  if ([self isOverPopupWidgetX:device_x andY:device_y]) {
+    [self applyPopupOffsetToX:device_x andY:device_y];
+  }
+  const float scale = [self getDeviceScaleFactor];
+  input.x = (point.x + device_x - static_cast<int>(point.x)) / scale;
+  input.y = (point.y + device_y - static_cast<int>(point.y)) / scale;
+  constexpr float pixels_per_tick = 40.f;
+  if (event.hasPreciseScrollingDeltas) {
+    input.delta_units = CEF_GESTURE_SCROLL_PRECISE_PIXEL;
+    input.delta_x = event.scrollingDeltaX;
+    input.delta_y = event.scrollingDeltaY;
+    input.wheel_ticks_x = input.delta_x / pixels_per_tick;
+    input.wheel_ticks_y = input.delta_y / pixels_per_tick;
+  } else {
+    input.delta_units = CEF_GESTURE_SCROLL_PIXEL;
+    input.delta_x = event.deltaX * pixels_per_tick;
+    input.delta_y = event.deltaY * pixels_per_tick;
+    input.wheel_ticks_x =
+        CGEventGetIntegerValueField(cgEvent, kCGScrollWheelEventDeltaAxis2);
+    input.wheel_ticks_y =
+        CGEventGetIntegerValueField(cgEvent, kCGScrollWheelEventDeltaAxis1);
+  }
+  input.phase = WheelPhaseFromNSEventPhase(event.phase);
+  input.momentum_phase = WheelPhaseFromNSEventPhase(event.momentumPhase);
+  browser->GetHost()->SendWheelEvent(input);
+#else
   int deltaX = static_cast<int>(
       CGEventGetIntegerValueField(cgEvent, kCGScrollWheelEventPointDeltaAxis2));
   int deltaY = static_cast<int>(
@@ -497,6 +703,7 @@ NSPoint ConvertPointFromWindowToScreen(NSWindow* window, NSPoint point) {
   [self getMouseEvent:mouseEvent forEvent:event];
 
   browser->GetHost()->SendMouseWheelEvent(mouseEvent, deltaX, deltaY);
+#endif  // CEF_API_ADDED(15800)
 }
 
 - (BOOL)canBecomeKeyView {
@@ -520,6 +727,7 @@ NSPoint ConvertPointFromWindowToScreen(NSWindow* window, NSPoint point) {
 }
 
 - (BOOL)resignFirstResponder {
+  [self cancelTouchEvents];
   CefRefPtr<CefBrowser> browser = [self getBrowser];
   if (browser.get()) {
     browser->GetHost()->SetFocus(false);
@@ -645,7 +853,33 @@ NSPoint ConvertPointFromWindowToScreen(NSWindow* window, NSPoint point) {
   mouseEvent.x = client::DeviceToLogical(device_x, device_scale_factor);
   mouseEvent.y = client::DeviceToLogical(device_y, device_scale_factor);
 
+#if CEF_API_ADDED(15800)
+  mouseEvent.modifiers =
+      [self getModifiersForEvent:event] &
+      ~(CEF_EVENTFLAG_LEFT_MOUSE_BUTTON | CEF_EVENTFLAG_MIDDLE_MOUSE_BUTTON |
+        CEF_EVENTFLAG_RIGHT_MOUSE_BUTTON);
+  const NSUInteger buttons = NSEvent.pressedMouseButtons;
+  if (buttons & (1 << 0)) {
+    mouseEvent.modifiers |= CEF_EVENTFLAG_LEFT_MOUSE_BUTTON;
+  }
+  if (buttons & (1 << 1)) {
+    mouseEvent.modifiers |= CEF_EVENTFLAG_RIGHT_MOUSE_BUTTON;
+  }
+  if (buttons & (1 << 2)) {
+    mouseEvent.modifiers |= CEF_EVENTFLAG_MIDDLE_MOUSE_BUTTON;
+  }
+  if (buttons & (1 << 3)) {
+    mouseEvent.modifiers |= CEF_EVENTFLAG_BACK_MOUSE_BUTTON;
+  }
+  if (buttons & (1 << 4)) {
+    mouseEvent.modifiers |= CEF_EVENTFLAG_FORWARD_MOUSE_BUTTON;
+  }
+  if (event.modifierFlags & NSEventModifierFlagFunction) {
+    mouseEvent.modifiers |= CEF_EVENTFLAG_FN_DOWN;
+  }
+#else
   mouseEvent.modifiers = [self getModifiersForEvent:event];
+#endif
 }
 
 - (void)getMouseEvent:(CefMouseEvent&)mouseEvent
@@ -791,25 +1025,82 @@ NSPoint ConvertPointFromWindowToScreen(NSWindow* window, NSPoint point) {
   [self resetDeviceScaleFactor:std::nullopt];
 }
 
-- (void)drawRect:(NSRect)dirtyRect {
-  CefRefPtr<CefBrowser> browser = [self getBrowser];
-  if ([self inLiveResize] || !browser.get()) {
-    // Fill with the background color.
-    const cef_color_t background_color =
-        client::MainContext::Get()->GetBackgroundColor();
-    NSColor* color = [NSColor
-        colorWithCalibratedRed:float(CefColorGetR(background_color)) / 255.0f
-                         green:float(CefColorGetG(background_color)) / 255.0f
-                          blue:float(CefColorGetB(background_color)) / 255.0f
-                         alpha:1.f];
-    [color setFill];
-    NSRectFill(dirtyRect);
-  }
+- (void)windowDidResignKey:(NSNotification*)notification {
+  [self cancelTouchEvents];
+}
 
-  // The Invalidate below fixes flicker when resizing.
-  if ([self inLiveResize] && browser.get()) {
-    browser->GetHost()->Invalidate(PET_VIEW);
+- (void)windowDidBecomeKey:(NSNotification*)notification {
+  // Caps Lock may have changed while a different window was active.
+  [self setTouchEmulationEnabled:([NSEvent modifierFlags] &
+                                  NSEventModifierFlagCapsLock) != 0];
+}
+
+- (BOOL)wantsUpdateLayer {
+  return YES;
+}
+
+- (void)updateLayer {
+  [self requestDisplay];
+}
+
+- (void)updateDrawableSize {
+  CAMetalLayer* layer = (CAMetalLayer*)self.layer;
+  if (!renderer_ || ![layer isKindOfClass:[CAMetalLayer class]]) {
+    return;
   }
+  // Physical drawable pixels and CEF's overridable image scale are distinct.
+  NSSize size = [self convertSizeToBacking:self.bounds.size];
+  layer.contentsScale = self.window.backingScaleFactor ?: 1.0;
+  layer.drawableSize = size;
+  [self requestDisplay];
+}
+
+- (void)viewDidMoveToWindow {
+  [super viewDidMoveToWindow];
+  [self updateDrawableSize];
+}
+
+- (void)requestDisplay {
+  if (!renderer_ || display_pending_) {
+    return;
+  }
+  display_pending_ = true;
+  [self performSelector:@selector(displayMetal)
+             withObject:nil
+             afterDelay:0
+                inModes:@[ NSRunLoopCommonModes ]];
+}
+
+- (void)displayMetal {
+  display_pending_ = false;
+  if (!renderer_ || !self.window || self.hiddenOrHasHiddenAncestor ||
+      self.window.miniaturized ||
+      !(self.window.occlusionState & NSWindowOcclusionStateVisible)) {
+    return;
+  }
+  CAMetalLayer* layer = (CAMetalLayer*)self.layer;
+  if (layer.drawableSize.width <= 0 || layer.drawableSize.height <= 0) {
+    return;
+  }
+  @autoreleasepool {
+    // Acquire only after frame ingestion; never hold CEF's IOSurface while
+    // waiting for a drawable. Cocoa exposure/resize can redraw cached pixels.
+    id<CAMetalDrawable> drawable = [layer nextDrawable];
+    if (drawable) {
+      renderer_->Render(drawable.texture, drawable);
+    } else {
+      // Retry a transient drawable shortage even for a static browser image.
+      display_pending_ = true;
+      [self performSelector:@selector(displayMetal)
+                 withObject:nil
+                 afterDelay:1.0 / 60.0
+                    inModes:@[ NSRunLoopCommonModes ]];
+    }
+  }
+}
+
+- (void)windowVisibilityChanged:(NSNotification*)notification {
+  [self requestDisplay];
 }
 
 // Drag and drop
@@ -1082,9 +1373,11 @@ NSPoint ConvertPointFromWindowToScreen(NSWindow* window, NSPoint point) {
     client::OsrAXNode* node = accessibility_helper_->GetRootNode();
     // Add Root as first Kid
     NSMutableArray* kids = [NSMutableArray arrayWithCapacity:1];
-    NSObject* child = CAST_CEF_NATIVE_ACCESSIBLE_TO_NSOBJECT(
-        node->GetNativeAccessibleObject(nullptr));
-    [kids addObject:child];
+    if (node) {
+      NSObject* child = CAST_CEF_NATIVE_ACCESSIBLE_TO_NSOBJECT(
+          node->GetNativeAccessibleObject(nullptr));
+      [kids addObject:child];
+    }
     return NSAccessibilityUnignoredChildren(kids);
   } else {
     return [super accessibilityAttributeValue:attribute];
@@ -1153,8 +1446,11 @@ NSPoint ConvertPointFromWindowToScreen(NSWindow* window, NSPoint point) {
       mimeTypeCF = CFStringCreateWithCString(kCFAllocatorDefault,
                                              mimeType.ToString().c_str(),
                                              kCFStringEncodingUTF8);
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
       fileUTI_ = (__bridge NSString*)UTTypeCreatePreferredIdentifierForTag(
           kUTTagClassMIMEType, mimeTypeCF, nullptr);
+#pragma clang diagnostic pop
       CFRelease(mimeTypeCF);
       // File (HFS) promise.
       NSArray* fileUTIList = @[ fileUTI_ ];
@@ -1250,6 +1546,7 @@ NSPoint ConvertPointFromWindowToScreen(NSWindow* window, NSPoint point) {
 
 - (void)viewDidChangeBackingProperties {
   [super viewDidChangeBackingProperties];
+  [self updateDrawableSize];
   const CGFloat device_scale_factor = [self getDeviceScaleFactor];
 
   if (device_scale_factor == device_scale_factor_) {
@@ -1264,6 +1561,9 @@ NSPoint ConvertPointFromWindowToScreen(NSWindow* window, NSPoint point) {
 }
 
 - (bool)isOverPopupWidgetX:(int)x andY:(int)y {
+  if (!renderer_) {
+    return false;
+  }
   CefRect rc = renderer_->popup_rect();
   int popup_right = rc.x + rc.width;
   int popup_bottom = rc.y + rc.height;
@@ -1271,11 +1571,15 @@ NSPoint ConvertPointFromWindowToScreen(NSWindow* window, NSPoint point) {
 }
 
 - (int)getPopupXOffset {
-  return renderer_->original_popup_rect().x - renderer_->popup_rect().x;
+  return renderer_
+             ? renderer_->original_popup_rect().x - renderer_->popup_rect().x
+             : 0;
 }
 
 - (int)getPopupYOffset {
-  return renderer_->original_popup_rect().y - renderer_->popup_rect().y;
+  return renderer_
+             ? renderer_->original_popup_rect().y - renderer_->popup_rect().y
+             : 0;
 }
 
 - (void)applyPopupOffsetToX:(int&)x andY:(int&)y {
@@ -1422,11 +1726,12 @@ class BrowserWindowOsrMacImpl {
   BrowserWindowOsrMac& browser_window_;
   // The below members will only be accessed on the main thread which should be
   // the same as the CEF UI thread.
-  OsrRenderer renderer_;
+  const OsrRendererSettings settings_;
+  OsrRendererMetal renderer_;
+  OsrBeginFrameTimerMac begin_frame_timer_;
   std::optional<float> initial_scale_factor_;
-  BrowserOpenGLView* native_browser_view_;
+  BrowserOsrView* native_browser_view_;
   bool hidden_;
-  bool painting_popup_;
 };
 
 BrowserWindowOsrMacImpl::BrowserWindowOsrMacImpl(
@@ -1435,10 +1740,10 @@ BrowserWindowOsrMacImpl::BrowserWindowOsrMacImpl(
     const OsrRendererSettings& settings,
     BrowserWindowOsrMac& browser_window)
     : browser_window_(browser_window),
-      renderer_(settings),
+      settings_(settings),
+      renderer_(settings.background_color, settings.show_update_rect),
       native_browser_view_(nil),
-      hidden_(false),
-      painting_popup_(false) {}
+      hidden_(false) {}
 
 BrowserWindowOsrMacImpl::~BrowserWindowOsrMacImpl() {
   if (native_browser_view_) {
@@ -1462,10 +1767,9 @@ void BrowserWindowOsrMacImpl::CreateBrowser(
   window_info.SetAsWindowless(
       CAST_NSVIEW_TO_CEF_WINDOW_HANDLE(native_browser_view_));
 
-  window_info.shared_texture_enabled =
-      renderer_.settings().shared_texture_enabled;
+  window_info.shared_texture_enabled = settings_.shared_texture_enabled;
   window_info.external_begin_frame_enabled =
-      renderer_.settings().external_begin_frame_enabled;
+      settings_.external_begin_frame_enabled;
 
   // Windowless rendering requires Alloy style.
   DCHECK_EQ(CEF_RUNTIME_STYLE_ALLOY, window_info.runtime_style);
@@ -1487,10 +1791,9 @@ void BrowserWindowOsrMacImpl::GetPopupConfig(CefWindowHandle temp_handle,
   // Windowless rendering requires Alloy style.
   DCHECK_EQ(CEF_RUNTIME_STYLE_ALLOY, windowInfo.runtime_style);
 
-  windowInfo.shared_texture_enabled =
-      renderer_.settings().shared_texture_enabled;
+  windowInfo.shared_texture_enabled = settings_.shared_texture_enabled;
   windowInfo.external_begin_frame_enabled =
-      renderer_.settings().external_begin_frame_enabled;
+      settings_.external_begin_frame_enabled;
 
   client = browser_window_.client_handler_;
 }
@@ -1522,6 +1825,7 @@ void BrowserWindowOsrMacImpl::Show() {
     browser_window_.browser_->GetHost()->WasHidden(false);
     hidden_ = false;
   }
+  [native_browser_view_ requestDisplay];
 
   // Give focus to the browser.
   browser_window_.browser_->GetHost()->SetFocus(true);
@@ -1583,23 +1887,32 @@ ClientWindowHandle BrowserWindowOsrMacImpl::GetWindowHandle() const {
 
 void BrowserWindowOsrMacImpl::OnAfterCreated(CefRefPtr<CefBrowser> browser) {
   CEF_REQUIRE_UI_THREAD();
+  if (settings_.external_begin_frame_enabled) {
+    begin_frame_timer_.Start(settings_.begin_frame_rate, [browser]() {
+      browser->GetHost()->SendExternalBeginFrame();
+    });
+  }
 }
 
 void BrowserWindowOsrMacImpl::OnBeforeClose(CefRefPtr<CefBrowser> browser) {
   CEF_REQUIRE_UI_THREAD();
   REQUIRE_MAIN_THREAD();
 
+  begin_frame_timer_.Stop();
+
   // Detach |this| from the ClientHandlerOsr.
   auto handler =
       ClientHandlerOsr::GetForClient(browser_window_.client_handler_);
   CHECK(handler);
   handler->DetachOsrDelegate();
+  [native_browser_view_ detach];
+  renderer_.Cleanup();
 }
 
 bool BrowserWindowOsrMacImpl::GetRootScreenRect(CefRefPtr<CefBrowser> browser,
                                                 CefRect& rect) {
   CEF_REQUIRE_UI_THREAD();
-  if (!renderer_.settings().real_screen_bounds) {
+  if (!settings_.real_screen_bounds) {
     return false;
   }
 
@@ -1700,7 +2013,7 @@ bool BrowserWindowOsrMacImpl::GetScreenInfo(CefRefPtr<CefBrowser> browser,
 
   screen_info.device_scale_factor = [native_browser_view_ getDeviceScaleFactor];
 
-  if (renderer_.settings().real_screen_bounds) {
+  if (settings_.real_screen_bounds) {
     CefRect root_rect;
     GetRootScreenRect(browser, root_rect);
 
@@ -1728,11 +2041,8 @@ void BrowserWindowOsrMacImpl::OnPopupShow(CefRefPtr<CefBrowser> browser,
     return;
   }
 
-  if (!show) {
-    renderer_.ClearPopupRects();
-    browser->GetHost()->Invalidate(PET_VIEW);
-  }
-  renderer_.OnPopupShow(browser, show);
+  renderer_.OnPopupShow(show);
+  [native_browser_view_ requestDisplay];
 }
 
 void BrowserWindowOsrMacImpl::OnPopupSize(CefRefPtr<CefBrowser> browser,
@@ -1749,7 +2059,8 @@ void BrowserWindowOsrMacImpl::OnPopupSize(CefRefPtr<CefBrowser> browser,
   // |rect| is in browser view coordinates. Convert to device coordinates.
   CefRect device_rect = LogicalToDevice(rect, device_scale_factor);
 
-  renderer_.OnPopupSize(browser, device_rect);
+  renderer_.OnPopupSize(device_rect);
+  [native_browser_view_ requestDisplay];
 }
 
 void BrowserWindowOsrMacImpl::OnPaint(
@@ -1771,20 +2082,9 @@ void BrowserWindowOsrMacImpl::OnPaint(
     return;
   }
 
-  if (painting_popup_) {
-    renderer_.OnPaint(browser, type, dirtyRects, buffer, width, height);
-    return;
+  if (renderer_.OnPaint(type, dirtyRects, buffer, width, height)) {
+    [native_browser_view_ requestDisplay];
   }
-
-  ScopedGLContext scoped_gl_context(native_browser_view_, true);
-
-  renderer_.OnPaint(browser, type, dirtyRects, buffer, width, height);
-  if (type == PET_VIEW && !renderer_.popup_rect().IsEmpty()) {
-    painting_popup_ = true;
-    browser->GetHost()->Invalidate(PET_POPUP);
-    painting_popup_ = false;
-  }
-  renderer_.Render();
 }
 
 void BrowserWindowOsrMacImpl::OnAcceleratedPaint(
@@ -1799,32 +2099,9 @@ void BrowserWindowOsrMacImpl::OnAcceleratedPaint(
     return;
   }
 
-  ScopedGLContext scoped_gl_context(native_browser_view_, true);
-
-  IOSurfaceRef io_surface = (IOSurfaceRef)info.shared_texture_io_surface;
-
-  GLuint rectTexture;
-  glGenTextures(1, &rectTexture);
-  glEnable(GL_TEXTURE_RECTANGLE_ARB);
-  glBindTexture(GL_TEXTURE_RECTANGLE_ARB, rectTexture);
-
-  CGLContextObj cgl_context = CGLGetCurrentContext();
-
-  GLsizei width = (GLsizei)IOSurfaceGetWidth(io_surface);
-  GLsizei height = (GLsizei)IOSurfaceGetHeight(io_surface);
-
-  CGLTexImageIOSurface2D(cgl_context, GL_TEXTURE_RECTANGLE_ARB, GL_RGBA8, width,
-                         height, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV,
-                         io_surface, 0);
-
-  glTexParameteri(GL_TEXTURE_RECTANGLE_ARB, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-  glTexParameteri(GL_TEXTURE_RECTANGLE_ARB, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-
-  glBindTexture(GL_TEXTURE_RECTANGLE_ARB, 0);
-
-  renderer_.OnAcceleratedPaint(browser, type, dirtyRects, rectTexture, width,
-                               height);
-  renderer_.Render();
+  if (renderer_.OnAcceleratedPaint(type, dirtyRects, info)) {
+    [native_browser_view_ requestDisplay];
+  }
 }
 
 void BrowserWindowOsrMacImpl::OnCursorChange(
@@ -1915,12 +2192,13 @@ void BrowserWindowOsrMacImpl::Create(ClientWindowHandle parent_handle,
                                      const CefRect& rect) {
   REQUIRE_MAIN_THREAD();
   DCHECK(!native_browser_view_);
+  CHECK(renderer_.Initialize())
+      << "Failed to initialize the Metal OSR renderer";
 
   NSRect window_rect = NSMakeRect(rect.x, rect.y, rect.width, rect.height);
-  native_browser_view_ =
-      [[BrowserOpenGLView alloc] initWithFrame:window_rect
-                              andBrowserWindow:&browser_window_
-                                   andRenderer:&renderer_];
+  native_browser_view_ = [[BrowserOsrView alloc] initWithFrame:window_rect
+                                              andBrowserWindow:&browser_window_
+                                                   andRenderer:&renderer_];
   native_browser_view_.autoresizingMask =
       (NSViewWidthSizable | NSViewHeightSizable);
   native_browser_view_.autoresizesSubviews = YES;
@@ -1934,6 +2212,21 @@ void BrowserWindowOsrMacImpl::Create(ClientWindowHandle parent_handle,
       addObserver:native_browser_view_
          selector:@selector(windowDidChangeBackingProperties:)
              name:NSWindowDidChangeBackingPropertiesNotification
+           object:native_browser_view_.window];
+  [[NSNotificationCenter defaultCenter]
+      addObserver:native_browser_view_
+         selector:@selector(windowVisibilityChanged:)
+             name:NSWindowDidChangeOcclusionStateNotification
+           object:native_browser_view_.window];
+  [[NSNotificationCenter defaultCenter]
+      addObserver:native_browser_view_
+         selector:@selector(windowDidResignKey:)
+             name:NSWindowDidResignKeyNotification
+           object:native_browser_view_.window];
+  [[NSNotificationCenter defaultCenter]
+      addObserver:native_browser_view_
+         selector:@selector(windowDidBecomeKey:)
+             name:NSWindowDidBecomeKeyNotification
            object:native_browser_view_.window];
 }
 
@@ -2102,6 +2395,3 @@ void BrowserWindowOsrMac::UpdateAccessibilityLocation(
 }
 
 }  // namespace client
-
-// End disable NSOpenGL deprecation warnings.
-#pragma clang diagnostic pop

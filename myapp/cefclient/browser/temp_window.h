@@ -20,7 +20,7 @@ namespace client {
 
 #if defined(OS_WIN)
 typedef TempWindowWin TempWindow;
-#elif defined(OS_LINUX)
+#elif defined(OS_LINUX) && defined(CEF_TESTS_USE_X11)
 typedef TempWindowX11 TempWindow;
 #elif defined(OS_MAC)
 typedef TempWindowMac TempWindow;

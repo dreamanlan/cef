@@ -6,7 +6,7 @@
 // data back and forth between MSAA clients and CefClient renderers.
 // Sample implementation based on ui\accessibility\ax_platform_node_win.h
 
-#include "myapp/cefclient/browser/osr_accessibility_node.h"
+#include "myapp/shared/browser/osr_accessibility_node.h"
 
 #if defined(CEF_USE_ATL)
 
@@ -16,7 +16,9 @@
 
 #include <string>
 
-#include "myapp/cefclient/browser/osr_accessibility_helper.h"
+#include "include/views/cef_display.h"
+#include "myapp/shared/browser/osr_accessibility_helper.h"
+#include "myapp/shared/browser/osr_input_util.h"
 
 namespace client {
 
@@ -234,9 +236,9 @@ struct CefIAccessible : public IAccessible {
   STDMETHODIMP GetTypeInfoCount(unsigned int FAR* pctinfo) override;
   STDMETHODIMP GetTypeInfo(unsigned int iTInfo,
                            LCID lcid,
-                           ITypeInfo FAR* FAR* ppTInfo) override;
+                           ITypeInfo FAR * FAR * ppTInfo) override;
   STDMETHODIMP GetIDsOfNames(REFIID riid,
-                             OLECHAR FAR* FAR* rgszNames,
+                             OLECHAR FAR * FAR * rgszNames,
                              unsigned int cNames,
                              LCID lcid,
                              DISPID FAR* rgDispId) override;
@@ -634,8 +636,21 @@ STDMETHODIMP CefIAccessible::accDoDefaultAction(VARIANT varChild) {
       mouse_event.y = MiddleY(rect);
 
       mouse_event.modifiers = 0;
+#if CEF_API_ADDED(15800)
+      POINT origin = {0, 0};
+      ::ClientToScreen(node_->GetWindowHandle(), &origin);
+      CefPoint screen = CefDisplay::ConvertScreenPointFromPixels(
+          CefPoint(origin.x, origin.y));
+      screen.x += mouse_event.x;
+      screen.y += mouse_event.y;
+      browser->GetHost()->SendMouseEvent(MakeOsrMouseInputEvent(
+          mouse_event, screen, CEF_MOUSE_EVENT_DOWN, CEF_MOUSE_BUTTON_LEFT, 1));
+      browser->GetHost()->SendMouseEvent(MakeOsrMouseInputEvent(
+          mouse_event, screen, CEF_MOUSE_EVENT_UP, CEF_MOUSE_BUTTON_LEFT, 1));
+#else
       browser->GetHost()->SendMouseClickEvent(mouse_event, MBT_LEFT, false, 1);
       browser->GetHost()->SendMouseClickEvent(mouse_event, MBT_LEFT, true, 1);
+#endif
     }
   } else {
     retCode = E_INVALIDARG;
@@ -673,12 +688,12 @@ STDMETHODIMP CefIAccessible::GetTypeInfoCount(unsigned int FAR* pctinfo) {
 
 STDMETHODIMP CefIAccessible::GetTypeInfo(unsigned int iTInfo,
                                          LCID lcid,
-                                         ITypeInfo FAR* FAR* ppTInfo) {
+                                         ITypeInfo FAR * FAR * ppTInfo) {
   return E_NOTIMPL;
 }
 
 STDMETHODIMP CefIAccessible::GetIDsOfNames(REFIID riid,
-                                           OLECHAR FAR* FAR* rgszNames,
+                                           OLECHAR FAR * FAR * rgszNames,
                                            unsigned int cNames,
                                            LCID lcid,
                                            DISPID FAR* rgDispId) {

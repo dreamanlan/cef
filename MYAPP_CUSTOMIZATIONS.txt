@@ -1,0 +1,189 @@
+================================================================================
+myapp 定制文件记录（相对 CEF 8127 官方 cefclient/cefsimple/shared）
+================================================================================
+
+生成依据与比对结果（2026-12-11）：
+以 Chromium 158.0.8127.108（upstream/8127）的 tests/cefclient、tests/cefsimple、
+tests/shared 三个目录，逐文件比对 myapp/cefclient、myapp/cefsimple、myapp/shared。
+比对时把 include 路径 myapp/ 归一化为 tests/ 后再比内容。
+  tests/cefclient(200) <-> myapp/cefclient(253)：共有 195，完全一致 159，有差异 36；
+                                                仅上游 5，仅 myapp 58。
+  tests/cefsimple(23)  <-> myapp/cefsimple(23) ：共有 22，完全一致 12，有差异 10；
+                                                仅上游 1，仅 myapp 1。
+  tests/shared(65)     <-> myapp/shared(65)    ：共有 65，完全一致 53，有差异 12；
+                                                仅上游 0，仅 myapp 0。
+（以上为 2026-12-11 当天完成 accessibility 结构补齐后的数字。）
+本文记录"我们改过/新增的文件及主要改动"，并单列旧版官方副本与纯路径差异，
+避免升级 CEF 分支时把上游改动误当成定制保留下来。
+
+
+--------------------------------------------------------------------------------
+一、我方新增文件（myapp 独有）
+--------------------------------------------------------------------------------
+
+1) .NET / CEF 桥（myapp/cefclient/hostclr/，全部新增）
+  HostCLR.cpp/.h                     托管宿主入口，加载 coreclr、初始化 C# 侧。
+  native_callbacks.cc/.h             原生回调桥（含 CEF 回调/任务派发）。
+  JavaScriptCaller.h、js_arg.h、js_arg_v8.h
+                                     JS 参数跨边界编排：int64/bigint/二进制/日期等，
+                                     替代"所有参数字符串化"；js_arg_v8.h 供 renderer
+                                     进程做 V8 <-> JsArgNode 转换。
+  js_dialog_handler.cc/.h            JS 对话框转交托管代码（含 beforeunload 类型）。
+  auth_credentials.cc/.h、credui_prompt.cc/.h、credui_prompt_mac.mm
+                                     认证对话框与凭据提示。
+  path_utils.cpp/.h                  可执行文件/应用支持目录路径工具。
+  coreclr/*                          .NET 官方头文件与二进制（coreclr_delegates.h、
+                                     hostfxr.h、nethost.h、libnethost.*、nethost.*），
+                                     属第三方文件，不是我们写的代码。
+
+2) 多标签窗口与 UI 设计（myapp/cefclient/browser/，全部新增）
+  tab.cc/.h、tab_drag_controller.h、tab_drag_controller_{win,linux,mac}.{cc,mm}
+                                     每 tab 一个 CefBrowser，标签拖拽/撕离/合并。
+  tabbed_root_window_views.cc/.h     多标签根窗口（Views）。
+  MULTITAB_WINDOW_DESIGN.md、TABBAR_DESIGN.md
+                                     多标签与 HTML tabbar 外壳的设计/立项文档
+                                     （提到 --use-chrome-window 已删除、Chrome 自建
+                                     tabstrip 窗口默认行为、M1-M5 实现阶段）。
+  cef_query_handler.cc/.h            cefQuery 桥接处理器。
+  custom_scheme.cc/.h、common/custom_scheme_common.cc/.h
+                                     自定义 scheme 注册与处理。
+  my_response_filter.cc/.h           响应过滤器扩展。
+
+3) 品牌资源
+  myapp/cefclient/win/webagent.ico、myapp/cefsimple/win/websimple.ico。
+
+4) 旧版官方副本（不是我们改的，仅保留在 myapp 路径下，已不参与 8127 编译）
+  browser/osr_d3d11_win.cc/.h、osr_render_handler_win_d3d11.cc/.h、
+  osr_render_handler_win_gl.cc/.h、osr_renderer.cc/.h
+                                     8127 上游已删除、把渲染实现迁到
+                                     tests/shared/browser/osr_renderer_*；
+                                     myapp_sources.gypi 已移除这些条目。
+  browser/text_input_client_osr_mac.h/.mm
+                                     8078 及更早版本的官方文件，上游已迁到
+                                     tests/shared/browser；myapp 已在
+                                     myapp/shared/browser 放了 8127 版，旧文件
+                                     保留但不进源清单。
+  说明：osr_accessibility_helper.*、osr_accessibility_node.*、
+  osr_accessibility_node_mac.mm 这 5 个上游在 tests/shared/browser 的文件，
+  8078 合并时曾只保留在 myapp/cefclient/browser 旧位置；2026-12-11 已按 8127
+  结构补齐到 myapp/shared/browser（内容与上游一致，仅路径改写），并把 13 处
+  include、myapp_sources.gypi 的 myapp_shared_sources_osr_accessibility /
+  myapp_shared_sources_osr_mac 分组及 BUILD.gn 目标引用同步更新，旧位置文件
+  保留但不再进入源清单。
+
+
+--------------------------------------------------------------------------------
+二、共有文件的我方定制（主要改动）
+--------------------------------------------------------------------------------
+
+1) .NET 桥接与进程入口
+  myapp/cefclient/browser/client_browser.cc
+                                     引入 hostclr/HostCLR.h，启动 browser 进程心跳
+                                     timer（process_type=0）。
+  myapp/cefclient/browser/default_client_handler.cc/.h、base_client_handler.cc/.h、
+  client_handler.cc/.h               扩展 handler：my_response_filter、js_dialog_handler、
+                                     权限/拖拽/Frame handler、 owning Views root window
+                                     查询、tab delegate 解析等。
+  myapp/cefclient/cefclient_win.cc、cefclient_gtk.cc、cefclient_mac.mm
+                                     启动流程接 HostCLR；win 版按原始命令行独立判定
+                                     进程类型；mac 版 Chrome 自建 tabstrip 窗口分支。
+  myapp/cefclient/renderer/client_renderer.cc
+                                     renderer 进程接 HostCLR 与 js_arg_v8.h（V8 参数转换）。
+  myapp/shared/common/client_app_other.cc/.h、process_helper_mac.cc、
+  renderer/client_app_renderer.cc/.h
+                                     进程类型透传与 HostCLR 初始化。
+
+2) 多标签 / 窗口管理（改动量最大的一组）
+  myapp/cefclient/browser/root_window_manager.cc/.h
+                                     窗口/标签集中管理、cef_query_handler 接入、
+                                     Windows 进程/窗口辅助逻辑（tlhelp32 等），
+                                     相对 8127 上游约千行级扩展。
+  myapp/cefclient/browser/views_window.cc/.h
+                                     TabbedRootWindowViews 支持、标题栏与 overlay 控件、
+                                     favicon 状态、内容生命周期回调等。
+  myapp/cefclient/browser/root_window.cc/.h、root_window_create.cc、
+  root_window_views.cc/.h、views_overlay_controls.cc/.h
+                                     标签脱离/跨窗口迁移、默认改用
+                                     TabbedRootWindowViews、窗口控制按钮字形与状态。
+  myapp/cefclient/browser/main_context.h、main_context_impl.cc/.h
+                                     Chrome 自建 tabstrip 窗口默认逻辑（保留 OSR 与
+                                     native Mac parent 的 Alloy 回退）；
+                                     main_context_impl.cc 另含 UA product 设置
+                                     "Chrome/158.0.8127.108" 与 hostclr/path_utils.h。
+
+3) 命令行开关、scheme 与测试入口
+  myapp/shared/common/client_switches.cc/.h
+                                     cefclient 自有开关表（约 55 个），含 kOzonePlatform。
+  myapp/cefclient/browser/test_runner.cc
+                                     注册 custom_scheme / cef_query_handler 的测试入口、
+                                     hot reload 测试 handler；并补 8127 新增枚举
+                                     TS_EVICTED_FOR_MEMORY 的 case。
+  myapp/cefclient/common/client_app_delegates_common.cc
+                                     custom_scheme::RegisterCustomSchemes 注册。
+  myapp/shared/browser/client_app_browser.cc/.h
+                                     OSR+shared texture 场景追加 kOzonePlatform=x11
+                                     开关（兼容 GDK/X11、Wayland+AMD）；
+                                     .h 新增 OnBeforeChildProcessLaunch 虚方法。
+  myapp/shared/browser/geometry_util.cc/.h
+                                     CefTouchEvent 的 DeviceToLogical 只缩放 x/y，
+                                     不缩放 radius_x/radius_y（我方定制，勿直搬上游）。
+  myapp/shared/browser/client_app_browser.h、client_app_other.* 等
+                                     见上，属同类桥接改动。
+
+4) websimple 与品牌化
+  myapp/cefsimple/cefsimple_{win,linux,mac}.{cc,mm}
+                                     用 hostclr/path_utils.h 设置独立的
+                                     root_cache_path（websimple_cache / Mac 应用支持目录），
+                                     避免进程单例冲突。
+  myapp/cefsimple/simple_app.cc     窗口标题 SetAsPopup(..., "websimple")。
+  myapp/cefsimple/simple_handler.cc/.h
+                                     加载失败/错误处理与路径工具接入。
+  myapp/cefsimple/mac/Info.plist.in、helper-Info.plist.in
+                                     bundle id 改为 org.cef.websimple[.helper]。
+  myapp/cefsimple/win/cefsimple.rc  图标改为 websimple.ico。
+  myapp/cefclient/mac/Info.plist.in、helper-Info.plist.in
+                                     bundle id 改为 org.cef.webagent[.helper]。
+  myapp/cefclient/win/cefclient.rc  图标、版本文本、InternalName 改为 webagent。
+  myapp/cefclient/browser/root_window_mac.mm
+                                     窗口标题 [window_ setTitle:@"webagent"]。
+  myapp/cefclient/resources/config.html、pip.html、README.md
+                                     资源/文案的 webagent 化（README.md 已与 8127
+                                     上游一致，仅多 1 行 macOS open webagent.app 说明）。
+
+5) 仅路径/命名差异（8127 上游同步后剩下的差别，不算功能定制）
+  myapp/cefclient/browser/browser_window_osr_mac.mm/.h、osr_window_win.cc/.h、
+  osr_accessibility_node_win.cc、temp_window.h、CMakeLists.txt.in 等
+                                     include 路径 tests/ -> myapp/、平台条件、
+                                     链接库（CMake 用的 glu32/opengl32 与 8127 的 hid.lib）
+                                     及少量有意不采用的 8127 改动。
+
+
+--------------------------------------------------------------------------------
+三、8127 同步状态与遗留（便于下次升级）
+--------------------------------------------------------------------------------
+1、三目录共有文件中绝大部分已与 8127 上游一致（路径归一化后）；渲染/窗口/输入
+   主干文件（osr_window_win.*、browser_window_osr_gtk.*、browser_window_osr_mac.mm、
+   client_handler.*、root_window_gtk.cc 等）在 2026-12-11 已按 8127 上游版直接搬入，
+   配套新增 25 个上游新文件并更新 myapp_sources.gypi / BUILD.gn。
+2、仍仅上游有的文件：browser/client_update_win.cc/.h（8127 新增组件更新功能）、
+   win/cefclient.ico、win/cefsimple.ico、win/installer_config.json.in、
+   installer_config_managed.json.in。
+3、不在上述三目录但属于定制的关键文件：BUILD.gn（webagent/websimple 目标、
+   hid.lib）、myapp/myapp_sources.gypi（源清单分组）、myapp/patch/*.patch 与
+   apply_cef_custom_patches.py（CEF 源码定制补丁体系，见 README_patches.txt）、
+   patch/patch.cfg 的本地条目 fix_tab_model_is_selected_no_tab_guard、
+   libcef 下由补丁管理的定制源码、编译说明.txt（构建/合并注意事项）。
+   另：myapp/tools/ 下存放升级可复用的脚本（audit_fork.py 三目录比对、
+   find_baseline.py 判定文件最接近的上游分支、check_sync.py 静态一致性检查、
+   check_patches.py 官方补丁适用性检查、sync_to_build.py 同步到构建树），
+   运行 `python myapp/tools/<脚本>.py --help` 查看参数；这些脚本与本文都不进入
+   构建树。
+
+
+--------------------------------------------------------------------------------
+四、维护须知
+--------------------------------------------------------------------------------
+升级稳定分支时：先按本文区分"我方定制"与"上游同步文件"。上游同步文件可以直接
+用新分支同名文件替换（include 路径 tests/ -> myapp/ 改写）；我方定制文件需做
+三方合并并保留本文列出的改动。新增定制后同步更新本文，避免下次把定制误判成
+上游副本或把上游改动误当成定制保留。

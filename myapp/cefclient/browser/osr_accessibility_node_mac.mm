@@ -5,12 +5,12 @@
 // Sample implementation for the NSAccessibility protocol for interacting with
 // VoiceOver and other accessibility clients.
 
-#include "myapp/cefclient/browser/osr_accessibility_node.h"
+#include "myapp/shared/browser/osr_accessibility_node.h"
 
 #import <AppKit/NSAccessibility.h>
 #import <Cocoa/Cocoa.h>
 
-#include "myapp/cefclient/browser/osr_accessibility_helper.h"
+#include "myapp/shared/browser/osr_accessibility_helper.h"
 
 namespace {
 

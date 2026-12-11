@@ -2479,6 +2479,8 @@ if (is_mac) {
               myapp_paths.myapp_shared_sources_browser +
               myapp_paths.myapp_shared_sources_common +
               myapp_paths.myapp_shared_sources_mac +
+              myapp_paths.myapp_shared_sources_osr_mac +
+              myapp_paths.myapp_shared_sources_osr_accessibility +
               myapp_paths.myapp_cefclient_sources_browser +
               myapp_paths.myapp_cefclient_sources_common +
               myapp_paths.myapp_cefclient_sources_mac
@@ -3073,6 +3075,7 @@ if (is_mac) {
   if (is_win) {
     myapp_cefclient_sources_win =
         myapp_paths.myapp_shared_sources_win +
+        myapp_paths.myapp_shared_sources_osr_accessibility +
         myapp_paths.myapp_cefclient_sources_win +
         myapp_paths.myapp_cefclient_sources_resources_win_rc
 
@@ -3084,6 +3087,7 @@ if (is_mac) {
   if (is_linux) {
     myapp_cefclient_sources_linux =
         myapp_paths.myapp_shared_sources_linux +
+        myapp_paths.myapp_shared_sources_linux_gtk +
         myapp_paths.myapp_cefclient_sources_linux
 
     myapp_cefsimple_sources_linux = myapp_paths.myapp_cefsimple_sources_linux
@@ -3148,6 +3152,7 @@ if (is_mac) {
       libs = [
         "comctl32.lib",
         "d3d11.lib",
+        "hid.lib",
         "imm32.lib",
         "oleacc.lib",
         "rpcrt4.lib",
