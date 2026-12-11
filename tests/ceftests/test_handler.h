@@ -10,10 +10,12 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
 #include "include/base/cef_callback.h"
+#include "include/base/cef_logging.h"
 #include "include/cef_browser.h"
 #include "include/cef_client.h"
 #include "include/cef_frame.h"
@@ -54,6 +56,70 @@ class TestHandler : public CefClient,
                     public CefRequestHandler,
                     public CefResourceRequestHandler {
  public:
+  // Close pooled browsers on the test thread before shutting down CEF. Browser
+  // closure timeouts fail the test non-fatally; a blocked UI task remains
+  // fatal.
+  static void ShutdownReusableBrowsers();
+
+  // Opt-in diagnostics for selected tests. Enable before setup/creation and
+  // disable after teardown. Each browser retains its creation-time setting so
+  // late destruction callbacks can still be traced. Disabled by default.
+  static void SetReusableBrowserLoggingForTesting(bool enabled);
+
+  // Snapshot for harness diagnostics and focused reuse tests. May be called on
+  // the UI or test thread. Closing entries remain included in total.
+  struct ReusableBrowserStats {
+    bool enabled = false;
+    size_t limit = 0;
+    size_t total = 0;
+    size_t idle = 0;
+    size_t leased = 0;
+    size_t closing = 0;
+    size_t hidden_windows = 0;
+    size_t window_hides = 0;
+    size_t window_shows = 0;
+  };
+
+  static ReusableBrowserStats GetReusableBrowserStats();
+
+  // A default handle selects the global context. Obtain custom handles from
+  // CreateReusableRequestContext; their identities belong to individual
+  // creations and remain distinct after context-cache eviction.
+  struct ReusableRequestContext {
+    ReusableRequestContext() : identity(0) {}
+    ReusableRequestContext(CefRefPtr<CefRequestContext> context,
+                           size_t identity)
+        : context(context), identity(identity) {}
+    CefRefPtr<CefRequestContext> context;
+    size_t identity;
+  };
+
+  // Create an initialized context, with or without a browser, reusing an entry
+  // with matching settings when browser reuse is enabled. The UI-thread
+  // callback must not retain a fixture after it returns. Contexts have a
+  // separate LRU cache bounded by --reuse-test-browsers-max and are released
+  // before CEF shutdown. Callers must clear relevant cache, authentication,
+  // cookies, and storage between uses. Do not use for context initialization,
+  // destruction, or isolation tests.
+  // |is_global| uses the shared-global creation overload with a handler,
+  // rather than creating an independent context from |settings|. This choice
+  // is part of the creation key; pass default settings for that mode.
+  static void CreateReusableRequestContext(
+      const CefRequestContextSettings& settings,
+      bool is_global,
+      base::OnceCallback<void(ReusableRequestContext)> callback);
+
+  struct ReusableBrowserOptions {
+    bool enabled = false;
+    size_t max_browsers = 4;
+  };
+
+  // Override command-line configuration for targeted harness tests. The cache
+  // must be empty. Pass nullopt to restore command-line behavior. UI/test
+  // thread.
+  static void SetReusableBrowserOptionsForTesting(
+      std::optional<ReusableBrowserOptions> options);
+
   // Tracks the completion state of related test runs.
   class CompletionState {
    public:
@@ -65,7 +131,11 @@ class TestHandler : public CefClient,
     void TestComplete();
 
     // This method blocks until TestComplete() has been called the required
-    // number of times.
+    // number of times. The wait has a 60-second base timeout, scaled by
+    // --test-timeout-multiplier and disabled by --disable-test-timeout.
+    // Timeout terminates the process because pending callbacks can still
+    // reference this object. The same deadline applies to synchronous pool
+    // shutdown, statistics queries, and option changes on the test thread.
     void WaitForTests();
 
     int total() const { return total_; }
@@ -177,6 +247,14 @@ class TestHandler : public CefClient,
   }
 
   // CefResourceRequestHandler methods
+  // Cancel ignored requests so they cannot retain a completed test handler.
+  // Overrides should call this implementation before handling other requests.
+  cef_return_value_t OnBeforeResourceLoad(
+      CefRefPtr<CefBrowser> browser,
+      CefRefPtr<CefFrame> frame,
+      CefRefPtr<CefRequest> request,
+      CefRefPtr<CefCallback> callback) override;
+
   CefRefPtr<CefResourceHandler> GetResourceHandler(
       CefRefPtr<CefBrowser> browser,
       CefRefPtr<CefFrame> frame,
@@ -216,6 +294,17 @@ class TestHandler : public CefClient,
   void OnWindowCreated(int browser_id);
   virtual void OnWindowDestroyed(int browser_id);
   virtual void OnWindowActivationChanged(int browser_id, bool active) {}
+#if CEF_API_ADDED(15800)
+  virtual bool OnWindowKeyboardEvent(int browser_id,
+                                     const CefKeyboardInputEvent& event) {
+    return false;
+  }
+#endif  // CEF_API_ADDED(15800)
+
+  // DEPRECATED: Use OnWindowKeyboardEvent(); retained for legacy route tests.
+  virtual bool OnWindowKeyEvent(int browser_id, const CefKeyEvent& event) {
+    return false;
+  }
 
   // Returns the count of TestHandlers the currently exist.
   static size_t GetTestHandlerCount() {
@@ -227,6 +316,104 @@ class TestHandler : public CefClient,
   bool use_alloy_style_window() const { return use_alloy_style_window_; }
 
  protected:
+  // Opt-in browser reuse for sequential, single-browser tests. Uses the global
+  // context by default, or a handle from CreateReusableRequestContext.
+  // --reuse-test-browsers enables reuse; without it this creates an ordinary
+  // browser. Test selection is unchanged.
+  // --reuse-test-browsers-timing adds lease/navigation timing logs.
+  // BrowserReuseTest also enables lifecycle/shutdown and progress logs with it.
+  // --reuse-test-browsers-max limits all pool-owned browsers (default 4; zero
+  // forces isolated execution). Leased and closing browsers count toward the
+  // limit. A full pool evicts its least recently released idle browser and
+  // waits for closure before replacing it. If none is idle, this test runs
+  // isolated; its browser closes normally and never enters the pool.
+  // Windowed browsers stay visible across sequential leases. After one second
+  // idle, they are hidden and shown again on acquisition. If native visibility
+  // control is unavailable, they close after that grace period instead.
+  //
+  // The harness derives a capability key from browser settings and windowed
+  // hosting/runtime styles and size, or OSR parent, texture/begin-frame modes,
+  // GetViewRect, and GetScreenInfo (including scale). Compatible browsers may
+  // be shared across fixtures. For OSR, the render handler must supply its
+  // initial geometry/screen information with a null browser. This geometry
+  // must stay fixed for the lease, unless the test restores it.
+  //
+  // Each lease loads its URL, including when unchanged, preserving the normal
+  // navigation-focus request. DestroyTest releases the handler; the document
+  // is replaced when the next lease begins. Document callbacks are gated until
+  // the new main-frame commit and restricted to its current frame tree.
+  // Resource requests arriving while idle or before the lease's navigation
+  // starts are canceled instead of falling through to the real network.
+  // Subsequent navigations within the lease, initial redirects, and failed
+  // navigations are supported. A failure without a new document commit does
+  // not admit messages from the outgoing document. Reuse invokes
+  // OnReusableBrowserAttached and OnReusableBrowserReleased instead of fixture
+  // lifespan callbacks.
+  //
+  // Do NOT use this for tests that:
+  // - Require browser creation/closure, lifespan callbacks, initial browser
+  //   state, or browser destruction to cancel pending work.
+  // - Create multiple browsers/popups or run concurrently through Collection.
+  //   These are not supported by this trial.
+  // - Require a fresh request context or its initialization/destruction.
+  // - Leave outstanding requests, delayed tasks, or input callbacks that can
+  //   reach the next test. Quiesce/cancel all such work before DestroyTest.
+  // - Change browser-scoped state (zoom, DevTools overrides, preferences, etc.)
+  //   without restoring it, or require an empty per-browser navigation history.
+  //
+  // The context creation identity is part of the key. A default handle selects
+  // the global context. Recreated contexts never reuse browsers tied to older
+  // contexts.
+  // A cached browser retains its context until eviction or shutdown.
+  // Use CreateReusableRequestContext to select contexts by creation settings,
+  // then pass its handle here. No context-object comparisons are performed.
+  // Cookies/storage follow normal request-context behavior; this helper does
+  // not introduce a profile-state reset. Use ordinary creation for ineligible
+  // tests, rather than assigning them a separate capability key.
+  // Use browser-assigned IDs (for example, DevTools message IDs); their
+  // counters do not restart with each handler.
+  //
+  // When enabling reuse for a new suite, validate with --gtest_shuffle and
+  // include other reuse-enabled suites to expose state leaking between leases.
+  // Record the seed so failures can be reproduced. Compare representative
+  // cases with reuse disabled; configuration-equivalence tests can cover
+  // equivalent modes without repeating the full suite in each mode.
+  //
+  // Non-null handlers from |client| override the fixture's handlers in both
+  // shared and isolated modes. The harness retains its lifecycle/navigation
+  // routing. The client is automatically cleared when its lease ends; idle
+  // browsers and subsequent leases do not retain its handlers. Quiesce pending
+  // work before DestroyTest; a previously returned handler can still receive
+  // late callbacks and must safely detach any fixture references.
+  // Custom lifespan callbacks describe actual creation/closure while the
+  // client is attached; releasing a lease does not manufacture these callbacks.
+  void CreateReusableBrowser(
+      const CefWindowInfo& window_info,
+      const CefString& url,
+      const CefBrowserSettings& settings,
+      ReusableRequestContext request_context = ReusableRequestContext(),
+      CefRefPtr<CefClient> client = nullptr);
+
+  // Windowed equivalent using the fixture's Views/native hosting and Alloy/
+  // Chrome style settings. Window dimensions are part of the capability key.
+  // Do not use for window lifecycle, activation, initial focus, or resize
+  // tests. Keyboard callbacks are forwarded to the current lease. Leave window
+  // geometry/state unchanged, or restore it before release. Defaults match
+  // ordinary Views test windows.
+  void CreateReusableBrowser(
+      const CefString& url,
+      const CefSize& window_size = CefSize(800, 600),
+      const CefBrowserSettings& settings = CefBrowserSettings(),
+      ReusableRequestContext request_context = ReusableRequestContext(),
+      CefRefPtr<CefClient> client = nullptr);
+
+  // True while attached to a browser that has served a previous lease. UI
+  // thread only; available from OnReusableBrowserAttached onward.
+  bool IsReusedBrowser() const;
+
+  virtual void OnReusableBrowserAttached(CefRefPtr<CefBrowser> browser);
+  virtual void OnReusableBrowserReleased(CefRefPtr<CefBrowser> browser);
+
   // Indicate that test setup is complete. Only used in combination with a
   // Collection.
   virtual void SetupComplete();
@@ -246,7 +433,9 @@ class TestHandler : public CefClient,
       const CefString& url,
       const CefBrowserSettings& settings,
       CefRefPtr<CefRequestContext> request_context = nullptr,
-      CefRefPtr<CefDictionaryValue> extra_info = nullptr);
+      CefRefPtr<CefDictionaryValue> extra_info = nullptr,
+      const CefSize& window_size = CefSize(800, 600),
+      CefRefPtr<CefClient> client = nullptr);
 
   static void CloseBrowser(CefRefPtr<CefBrowser> browser, bool force_close);
 
@@ -306,6 +495,16 @@ class TestHandler : public CefClient,
   UIThreadHelper* GetUIThreadHelper();
 
  private:
+  void CreateReusableBrowserImpl(const CefWindowInfo& window_info,
+                                 const CefString& url,
+                                 const CefBrowserSettings& settings,
+                                 bool use_views,
+                                 cef_runtime_style_t window_style,
+                                 ReusableRequestContext request_context,
+                                 CefRefPtr<CefClient> client);
+  friend class ReusableBrowserClient;
+  CefRefPtr<class ReusableBrowserClient> reusable_client_;
+  bool reusable_creation_pending_ = false;
   void MaybeTestComplete();
 
   // Complete the test. It is an error to call this method before all browsers
@@ -316,6 +515,7 @@ class TestHandler : public CefClient,
     NT_BROWSER,
     NT_WINDOW,
   };
+
   void OnCreated(int browser_id, NotifyType type, bool views_hosted);
   void OnClosed(int browser_id, NotifyType type);
 
@@ -380,17 +580,17 @@ class TestHandler : public CefClient,
 // all Handler references have been released on test completion.
 template <typename T>
 void ReleaseAndWaitForDestructor(CefRefPtr<T>& handler, int delay_ms = 2000) {
+  CHECK(!CefCurrentlyOn(TID_UI));
   CefRefPtr<CefWaitableEvent> event =
       CefWaitableEvent::CreateWaitableEvent(true, false);
   handler->SetDestroyEvent(event);
-  T* _handler_ptr = handler.get();
   handler = nullptr;
   bool handler_destructed = event->TimedWait(delay_ms);
   EXPECT_TRUE(handler_destructed);
-  if (!handler_destructed) {
-    // |event| is a stack variable so clear the reference before returning.
-    _handler_ptr->SetDestroyEvent(nullptr);
-  }
+
+  // The handler retains the ref-counted event if destruction is delayed.
+  // Do not access it after dropping our reference: it may be destroyed just
+  // as the wait times out.
 }
 
 // Returns true if the currently running test has failed.

@@ -7,7 +7,7 @@
 #include "include/base/cef_build.h"
 #include "include/cef_version_info.h"
 
-#if defined(OS_LINUX) && defined(CEF_X11)
+#if defined(OS_LINUX) && defined(CEF_TESTS_USE_X11)
 #include <X11/Xlib.h>
 // Definitions conflict with gtest.
 #undef None
@@ -41,6 +41,8 @@
 #endif
 
 #if defined(OS_WIN)
+#include <mmsystem.h>
+
 #include "include/cef_sandbox_win.h"
 #include "tests/shared/browser/util_win.h"
 #endif
@@ -104,7 +106,7 @@ void ContinueOnUIThread(CefRefPtr<CefTaskRunner> test_task_runner) {
       CefCreateClosureTask(base::BindOnce(&RunTestsOnTestThread)));
 }
 
-#if defined(OS_LINUX) && defined(CEF_X11)
+#if defined(OS_LINUX) && defined(CEF_TESTS_USE_X11)
 int XErrorHandlerImpl(Display* display, XErrorEvent* event) {
   LOG(WARNING) << "X error received: " << "type " << event->type << ", "
                << "serial " << event->serial << ", " << "error_code "
@@ -117,7 +119,7 @@ int XErrorHandlerImpl(Display* display, XErrorEvent* event) {
 int XIOErrorHandlerImpl(Display* display) {
   return 0;
 }
-#endif  // defined(OS_LINUX) && defined(CEF_X11)
+#endif  // defined(OS_LINUX) && defined(CEF_TESTS_USE_X11)
 
 #if defined(OS_MAC)
 class ScopedPlatformSetup final {
@@ -127,8 +129,30 @@ class ScopedPlatformSetup final {
 };
 #endif  // defined(OS_MAC)
 
+#if defined(OS_WIN)
+class ScopedTestTimerResolution {
+ public:
+  ScopedTestTimerResolution()
+      : acquired_(timeBeginPeriod(1) == TIMERR_NOERROR) {}
+  ~ScopedTestTimerResolution() {
+    if (acquired_) {
+      timeEndPeriod(1);
+    }
+  }
+
+ private:
+  const bool acquired_;
+};
+#endif
+
 int RunMain(int argc, char* argv[], void* sandbox_info) {
   int exit_code;
+
+#if defined(OS_WIN)
+  // Windows timer-resolution requests are per process. Keep renderer and GPU
+  // deadlines precise as well as the browser's request clock in timing tests.
+  ScopedTestTimerResolution scoped_timer_resolution;
+#endif
 
 #if CEF_API_VERSION != CEF_EXPERIMENTAL
   printf("Running with configured CEF API version %d\n", CEF_API_VERSION);
@@ -196,7 +220,7 @@ int RunMain(int argc, char* argv[], void* sandbox_info) {
   ScopedPlatformSetup scoped_platform_setup;
 #endif
 
-#if defined(OS_LINUX) && defined(CEF_X11)
+#if defined(OS_LINUX) && defined(CEF_TESTS_USE_X11)
   // Install xlib error handlers so that the application won't be terminated
   // on non-fatal errors.
   XSetErrorHandler(XErrorHandlerImpl);

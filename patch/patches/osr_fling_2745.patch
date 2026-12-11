@@ -58,10 +58,10 @@ index 2ce358d68a36b0913536bfe296bbccbb33bc82d1..92469f2f88e0e7b8ad5a4139688ca8cf
      return nullptr;
    }
 diff --git content/browser/renderer_host/render_widget_host_impl.cc content/browser/renderer_host/render_widget_host_impl.cc
-index a5b440dabfdb5ecb65c4b0640920c87c485b2b79..7b8fe5cdf47f47923a9223bc41f77bf4cc06cbcb 100644
+index b5e7bcaf53e1835b8a939dbb6113f229de8687a9..febe30e92a17d49b0124cd8b5774e8bbb53e5647 100644
 --- content/browser/renderer_host/render_widget_host_impl.cc
 +++ content/browser/renderer_host/render_widget_host_impl.cc
-@@ -4352,6 +4352,11 @@ void RenderWidgetHostImpl::StopFling() {
+@@ -4386,6 +4386,11 @@ void RenderWidgetHostImpl::StopFling() {
    GetRenderInputRouter()->StopFling();
  }
  
@@ -74,7 +74,7 @@ index a5b440dabfdb5ecb65c4b0640920c87c485b2b79..7b8fe5cdf47f47923a9223bc41f77bf4
      uint16_t angle,
      display::mojom::ScreenOrientation type) {
 diff --git content/browser/renderer_host/render_widget_host_impl.h content/browser/renderer_host/render_widget_host_impl.h
-index 47e44b26280986abdd4bdd8180d8b8527dffe3dc..59284de7962dd48f9b4cc3a1bd22a0e421d13514 100644
+index 3be54d19c2afb35ad0f2856d294f61a02cf4af74..171b90257892d6ae66866cbd3895e5bbc5cfec4e 100644
 --- content/browser/renderer_host/render_widget_host_impl.h
 +++ content/browser/renderer_host/render_widget_host_impl.h
 @@ -908,6 +908,7 @@ class CONTENT_EXPORT RenderWidgetHostImpl

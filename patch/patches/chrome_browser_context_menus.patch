@@ -1,8 +1,8 @@
 diff --git chrome/browser/renderer_context_menu/render_view_context_menu.cc chrome/browser/renderer_context_menu/render_view_context_menu.cc
-index abdfdada9bfe7912a0e58ca416ac80b33f6d7de6..98be8799da310eb17572268ff61724aefaa48864 100644
+index 28b124adca563e16b9074df207276f699c0f14f4..3f8d291aad7d3b160b58cb785954281ae03773ce 100644
 --- chrome/browser/renderer_context_menu/render_view_context_menu.cc
 +++ chrome/browser/renderer_context_menu/render_view_context_menu.cc
-@@ -487,6 +487,18 @@ ui::ImageModel GetLensContextMenuIcon() {
+@@ -504,6 +504,18 @@ ui::ImageModel GetLensContextMenuIcon() {
    );
  }
  
@@ -21,7 +21,7 @@ index abdfdada9bfe7912a0e58ca416ac80b33f6d7de6..98be8799da310eb17572268ff61724ae
  enum class UmaEnumIdLookupType {
    GeneralEnumId,
    ContextSpecificEnumId,
-@@ -779,6 +791,10 @@ int FindUMAEnumValueForCommand(int id, UmaEnumIdLookupType type) {
+@@ -799,6 +811,10 @@ int FindUMAEnumValueForCommand(int id, UmaEnumIdLookupType type) {
      return 1;
    }
  
@@ -32,7 +32,7 @@ index abdfdada9bfe7912a0e58ca416ac80b33f6d7de6..98be8799da310eb17572268ff61724ae
    id = CollapseCommandsForUMA(id);
    return UmaEnumForCommand(id, type);
  }
-@@ -1124,6 +1140,14 @@ RenderViewContextMenu::RenderViewContextMenu(
+@@ -1157,6 +1173,14 @@ RenderViewContextMenu::RenderViewContextMenu(
    system_app_ = app_controller ? app_controller->system_app() : nullptr;
  #endif  // BUILDFLAG(IS_CHROMEOS)
  
@@ -47,7 +47,7 @@ index abdfdada9bfe7912a0e58ca416ac80b33f6d7de6..98be8799da310eb17572268ff61724ae
    observers_.AddObserver(&autofill_context_menu_manager_);
  }
  
-@@ -1589,6 +1613,12 @@ void RenderViewContextMenu::InitMenu() {
+@@ -1622,6 +1646,12 @@ void RenderViewContextMenu::InitMenu() {
        AppendReadAnythingItem();
      }
    }
@@ -60,7 +60,7 @@ index abdfdada9bfe7912a0e58ca416ac80b33f6d7de6..98be8799da310eb17572268ff61724ae
  }
  
  Profile* RenderViewContextMenu::GetProfile() const {
-@@ -4386,6 +4416,26 @@ void RenderViewContextMenu::RemoveObserverForTesting(
+@@ -4522,6 +4552,26 @@ void RenderViewContextMenu::RemoveObserverForTesting(
    observers_.RemoveObserver(observer);
  }
  
@@ -88,10 +88,10 @@ index abdfdada9bfe7912a0e58ca416ac80b33f6d7de6..98be8799da310eb17572268ff61724ae
  RenderViewContextMenu::GetHandlersForLinkUrl() {
    custom_handlers::ProtocolHandlerRegistry::ProtocolHandlerList handlers =
 diff --git chrome/browser/renderer_context_menu/render_view_context_menu.h chrome/browser/renderer_context_menu/render_view_context_menu.h
-index 08f5dd9888879d04afda2304c0f761d31c8fedcd..1a39cee823f2cbed03cb19c48e6be6c2b5a42835 100644
+index 545bcad55239a0ac34f22958d1a3209306c944f3..b851533d5eec4e5c5aacd691eb0f0eac97300564 100644
 --- chrome/browser/renderer_context_menu/render_view_context_menu.h
 +++ chrome/browser/renderer_context_menu/render_view_context_menu.h
-@@ -186,7 +186,21 @@ class RenderViewContextMenu
+@@ -183,7 +183,21 @@ class RenderViewContextMenu
    void AddObserverForTesting(RenderViewContextMenuObserver* observer);
    void RemoveObserverForTesting(RenderViewContextMenuObserver* observer);
  
@@ -113,7 +113,7 @@ index 08f5dd9888879d04afda2304c0f761d31c8fedcd..1a39cee823f2cbed03cb19c48e6be6c2
    Profile* GetProfile() const;
  
    // This may return nullptr (e.g. for WebUI dialogs). Virtual to allow tests to
-@@ -581,6 +595,9 @@ class RenderViewContextMenu
+@@ -584,6 +598,9 @@ class RenderViewContextMenu
    // Video frame sub-menu handling.
    ui::SimpleMenuModel video_frame_submenu_model_;
  
@@ -189,7 +189,7 @@ index ec7a5fdef0fdf08dedb1c3932c78d485730a7a1a..ba772758fe13ebcff3935bfb53a9e97a
    runner_->Cancel();
  }
 diff --git chrome/browser/ui/views/renderer_context_menu/render_view_context_menu_views.cc chrome/browser/ui/views/renderer_context_menu/render_view_context_menu_views.cc
-index 2a5168eae3a9fdcffba00096d9ae8acc68af32f9..dfc75cf0fc1c1b6408e9e2d783499bb8e782c590 100644
+index 63e1a2ab7fbc579f94edab8740bb06036ee7bc97..d7b6b2830cacef5be4680c6bd842ccde8f3513fc 100644
 --- chrome/browser/ui/views/renderer_context_menu/render_view_context_menu_views.cc
 +++ chrome/browser/ui/views/renderer_context_menu/render_view_context_menu_views.cc
 @@ -158,6 +158,9 @@ void RenderViewContextMenuViews::RunMenuAt(views::Widget* parent,
@@ -238,7 +238,7 @@ index 8a9a76560aa243e253b4412153789465f41419c4..09779da2ada9b5f2afa0dacf29293a5d
   protected:
    RenderViewContextMenuViews(content::RenderFrameHost& render_frame_host,
 diff --git chrome/browser/ui/views/tab_contents/chrome_web_contents_view_delegate_views.cc chrome/browser/ui/views/tab_contents/chrome_web_contents_view_delegate_views.cc
-index fdefbf534e83be046fd2e2a0ac24f7f718ebcd1a..aef9b5c145bd76363a0bb8f2d7d7424b0d650cae 100644
+index c0d7ec5a86cce054079d9701fe53b0801a5d202d..34e49bb7627895621ac350f60ef9d2017d3705c2 100644
 --- chrome/browser/ui/views/tab_contents/chrome_web_contents_view_delegate_views.cc
 +++ chrome/browser/ui/views/tab_contents/chrome_web_contents_view_delegate_views.cc
 @@ -101,6 +101,10 @@ void ChromeWebContentsViewDelegateViews::ShowMenu(
@@ -277,7 +277,7 @@ index e5c0a40841d38d0b7b163808090da145fbce7aa5..5367e9cebadb66bda847687ebdccc05c
   private:
    void OnReadAvailableTypes(
 diff --git chrome/browser/ui/views/tab_contents/chrome_web_contents_view_delegate_views_mac.mm chrome/browser/ui/views/tab_contents/chrome_web_contents_view_delegate_views_mac.mm
-index 564c8c000c5be649a59bfc845fc8158bd6534240..fce6219db06feb493f90f5fc4ba28163dfdcf223 100644
+index c9e17346582f265dbb91bad3da2601c76ae21ea8..d56e9ff466ef573d5ad7b9e243eaf287d1439d59 100644
 --- chrome/browser/ui/views/tab_contents/chrome_web_contents_view_delegate_views_mac.mm
 +++ chrome/browser/ui/views/tab_contents/chrome_web_contents_view_delegate_views_mac.mm
 @@ -213,6 +213,10 @@ void ChromeWebContentsViewDelegateViewsMac::ShowMenu(
@@ -305,7 +305,7 @@ index 993cac555dd9ef936771a6e01f42666b734af13e..3d2847bb60fad63dece4a68b2ed1667d
    raw_ptr<content::WebContents> web_contents_ = nullptr;
  };
 diff --git components/renderer_context_menu/render_view_context_menu_base.cc components/renderer_context_menu/render_view_context_menu_base.cc
-index 2b2fe5f40b7824ece0b9538cec9a1438ca437451..23c768a1229f3ee2427e8554b8ac615cce28d8d9 100644
+index fee1e7ef9fe06eb394296e88c28f58e01196589f..3fc0f524996b6920e611c41d490b7b714ce817af 100644
 --- components/renderer_context_menu/render_view_context_menu_base.cc
 +++ components/renderer_context_menu/render_view_context_menu_base.cc
 @@ -416,6 +416,17 @@ bool RenderViewContextMenuBase::IsCommandIdChecked(int id) const {

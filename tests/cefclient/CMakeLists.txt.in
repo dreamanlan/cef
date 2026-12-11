@@ -42,6 +42,7 @@
   'set': 'CEFCLIENT_LINUX_SRCS',
   'includes': [
     'shared_sources_linux',
+    'shared_sources_linux_gtk',
     'cefclient_sources_linux',
   ],
 }}
@@ -125,7 +126,10 @@ if(OS_LINUX)
     )
 
   # Find required libraries and update compiler/linker variables.
-  FIND_LINUX_LIBRARIES("gmodule-2.0 gtk+-3.0 gthread-2.0 gtk+-unix-print-3.0 xi")
+  FIND_LINUX_LIBRARIES("gmodule-2.0 gtk+-3.0 gthread-2.0 gtk+-unix-print-3.0")
+  if(CEF_TESTS_USE_X11)
+    FIND_LINUX_LIBRARIES("xi")
+  endif()
 
   # Executable target.
   add_executable(${CEF_TARGET} ${CEFCLIENT_SRCS})
@@ -328,7 +332,7 @@ if(OS_WINDOWS)
   endif()
 
   add_dependencies(${CEF_TARGET} libcef_dll_wrapper)
-  target_link_libraries(${CEF_TARGET} libcef_lib libcef_dll_wrapper ${CEF_STANDARD_LIBS} d3d11.lib imm32.lib)
+  target_link_libraries(${CEF_TARGET} libcef_lib libcef_dll_wrapper ${CEF_STANDARD_LIBS} d3d11.lib hid.lib imm32.lib)
 
   if(USE_ATL)
     # Required by VS2013 to link accessibility API functions.

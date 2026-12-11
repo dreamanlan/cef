@@ -163,6 +163,11 @@ void MRTestHandler::RunTest() {
 }
 
 void MRTestHandler::OnAfterCreated(CefRefPtr<CefBrowser> browser) {
+  InitializeRouter();
+  TestHandler::OnAfterCreated(browser);
+}
+
+void MRTestHandler::InitializeRouter() {
   if (!message_router_.get()) {
     // Create the browser-side router for query handling.
     CefMessageRouterConfig config;
@@ -175,7 +180,17 @@ void MRTestHandler::OnAfterCreated(CefRefPtr<CefBrowser> browser) {
     message_router_ = CefMessageRouterBrowserSide::Create(config);
     AddHandlers(message_router_);
   }
-  TestHandler::OnAfterCreated(browser);
+}
+
+void MRTestHandler::OnReusableBrowserAttached(CefRefPtr<CefBrowser> browser) {
+  InitializeRouter();
+  TestHandler::OnReusableBrowserAttached(browser);
+}
+
+void MRTestHandler::OnReusableBrowserReleased(CefRefPtr<CefBrowser> browser) {
+  // The renderer survives release, so notify it of any canceled queries.
+  message_router_->CancelPending(browser, nullptr);
+  TestHandler::OnReusableBrowserReleased(browser);
 }
 
 void MRTestHandler::OnBeforeClose(CefRefPtr<CefBrowser> browser) {
@@ -247,7 +262,11 @@ void SingleLoadTestHandler::RunMRTest() {
   AddOtherResources();
   AddResource(main_url_, GetMainHTML(), "text/html");
 
-  CreateBrowser(main_url_, nullptr);
+  if (CanReuseBrowser()) {
+    CreateReusableBrowser(main_url_);
+  } else {
+    CreateBrowser(main_url_, nullptr);
+  }
 }
 
 void SingleLoadTestHandler::AddHandlers(

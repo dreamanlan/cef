@@ -504,8 +504,21 @@ class BasicResponseTest : public TestHandler {
   BasicResponseTest& operator=(const BasicResponseTest&) = delete;
 
   void RunTest() override {
-    CreateBrowser(GetStartupURL());
+    // Closure is part of the abort/incomplete-request assertions.
+    if (IsAborted() || IsIncomplete()) {
+      CreateBrowser(GetStartupURL());
+    } else {
+      CreateReusableBrowser(GetStartupURL());
+    }
     SetTestTimeout();
+  }
+
+  void OnReusableBrowserAttached(CefRefPtr<CefBrowser> browser) override {
+    // Chrome treats creation via AddTabAt as a user gesture, while navigating
+    // an existing browser with LoadURL is programmatic.
+    // Pending navigation entries can already exist on a newly created browser.
+    reused_navigation_ = IsReusedBrowser();
+    TestHandler::OnReusableBrowserAttached(browser);
   }
 
   void OnAfterCreated(CefRefPtr<CefBrowser> browser) override {
@@ -542,7 +555,7 @@ class BasicResponseTest : public TestHandler {
     }
     EXPECT_TRUE(frame->IsMain());
 
-    if (!use_alloy_style_browser()) {
+    if (!use_alloy_style_browser() && !reused_navigation_) {
       // With Chrome style this is true on initial navigation via
       // chrome::AddTabAt() and also true for clicked links.
       EXPECT_TRUE(user_gesture);
@@ -633,8 +646,8 @@ class BasicResponseTest : public TestHandler {
       CefRefPtr<CefRequest> request,
       CefRefPtr<CefCallback> callback) override {
     EXPECT_IO_THREAD();
-    if (request->GetResourceType() == RT_FAVICON) {
-      // Ignore favicon requests.
+    if (TestHandler::OnBeforeResourceLoad(browser, frame, request, callback) ==
+        RV_CANCEL) {
       return RV_CANCEL;
     }
 
@@ -1109,6 +1122,9 @@ class BasicResponseTest : public TestHandler {
                                             const CefString& mime_type,
                                             CefResponse::HeaderMap header_map,
                                             const std::string& body) {
+    // These tests require fresh resource callbacks, including when another
+    // lease already loaded this script into Blink's renderer-side cache.
+    header_map.insert({"Cache-Control", "no-store"});
     CefRefPtr<CefStreamReader> stream = CefStreamReader::CreateForData(
         const_cast<char*>(body.c_str()), body.size());
 
@@ -1396,6 +1412,7 @@ class BasicResponseTest : public TestHandler {
   const bool custom_scheme_;
   const bool unhandled_;
 
+  bool reused_navigation_ = false;
   int browser_id_ = 0;
   uint64_t request_id_ = 0U;
 
@@ -1548,8 +1565,22 @@ class SubresourceResponseTest : public RoutingTestHandler {
   SubresourceResponseTest& operator=(const SubresourceResponseTest&) = delete;
 
   void RunTest() override {
-    CreateBrowser(GetMainURL());
+    // Incomplete requests intentionally rely on browser closure to cancel.
+    if (IsIncomplete()) {
+      CreateBrowser(GetMainURL());
+    } else {
+      CreateReusableBrowser(GetMainURL());
+    }
     SetTestTimeout();
+  }
+
+  void OnReusableBrowserAttached(CefRefPtr<CefBrowser> browser) override {
+    // Chrome treats creation via AddTabAt as a user gesture, while navigating
+    // an existing browser with LoadURL is programmatic.
+    // Pending navigation entries can already exist on a newly created browser.
+    reused_navigation_ = IsReusedBrowser();
+    previous_main_frame_id_ = browser->GetMainFrame()->GetIdentifier();
+    RoutingTestHandler::OnReusableBrowserAttached(browser);
   }
 
   bool OnBeforeBrowse(CefRefPtr<CefBrowser> browser,
@@ -1576,7 +1607,7 @@ class SubresourceResponseTest : public RoutingTestHandler {
       EXPECT_FALSE(true);  // Not reached.
     }
 
-    if (!use_alloy_style_browser() && IsMainURL(url)) {
+    if (!use_alloy_style_browser() && !reused_navigation_ && IsMainURL(url)) {
       // With Chrome style this is true on initial navigation via
       // chrome::AddTabAt() and also true for clicked links.
       EXPECT_TRUE(user_gesture);
@@ -1617,22 +1648,16 @@ class SubresourceResponseTest : public RoutingTestHandler {
     }
 
     if (is_main_url || is_sub_url) {
-      // Track the frame ID that we'll expect for resource callbacks.
+      // Track the child frame ID that we'll expect for resource callbacks.
       // Do this here instead of OnBeforeBrowse because OnBeforeBrowse may
       // return -4 (kInvalidFrameId) for the initial navigation.
-      if (frame_id_.empty()) {
-        if (subframe_) {
-          if (is_sub_url) {
-            frame_id_ = frame->GetIdentifier();
-          }
-        } else {
-          frame_id_ = frame->GetIdentifier();
-        }
+      if (subframe_ && is_sub_url && frame_id_.empty()) {
+        frame_id_ = frame->GetIdentifier();
       }
       return this;
     }
 
-    VerifyFrame(kGetResourceRequestHandler, frame);
+    VerifyFrame(kGetResourceRequestHandler, browser, frame);
 
     if (request_id_ == 0U) {
       // This is the first callback that provides a request ID.
@@ -1683,7 +1708,7 @@ class SubresourceResponseTest : public RoutingTestHandler {
       return nullptr;
     }
 
-    VerifyFrame(kGetCookieAccessFilter, frame);
+    VerifyFrame(kGetCookieAccessFilter, browser, frame);
 
     VerifyState(kGetCookieAccessFilter, request, nullptr);
 
@@ -1699,8 +1724,8 @@ class SubresourceResponseTest : public RoutingTestHandler {
       CefRefPtr<CefCallback> callback) override {
     EXPECT_IO_THREAD();
 
-    if (request->GetResourceType() == RT_FAVICON) {
-      // Ignore favicon requests.
+    if (TestHandler::OnBeforeResourceLoad(browser, frame, request, callback) ==
+        RV_CANCEL) {
       return RV_CANCEL;
     }
 
@@ -1715,7 +1740,7 @@ class SubresourceResponseTest : public RoutingTestHandler {
       return RV_CONTINUE;
     }
 
-    VerifyFrame(kOnBeforeResourceLoad, frame);
+    VerifyFrame(kOnBeforeResourceLoad, browser, frame);
 
     VerifyState(kOnBeforeResourceLoad, request, nullptr);
 
@@ -1758,7 +1783,7 @@ class SubresourceResponseTest : public RoutingTestHandler {
       return GetSubResource();
     }
 
-    VerifyFrame(kGetResourceHandler, frame);
+    VerifyFrame(kGetResourceHandler, browser, frame);
 
     VerifyState(kGetResourceHandler, request, nullptr);
 
@@ -1832,7 +1857,7 @@ class SubresourceResponseTest : public RoutingTestHandler {
       return;
     }
 
-    VerifyFrame(kOnResourceRedirect, frame);
+    VerifyFrame(kOnResourceRedirect, browser, frame);
 
     VerifyState(kOnResourceRedirect, request, response);
 
@@ -1870,7 +1895,7 @@ class SubresourceResponseTest : public RoutingTestHandler {
       return false;
     }
 
-    VerifyFrame(kOnResourceResponse, frame);
+    VerifyFrame(kOnResourceResponse, browser, frame);
 
     VerifyState(kOnResourceResponse, request, response);
 
@@ -1908,7 +1933,7 @@ class SubresourceResponseTest : public RoutingTestHandler {
       return nullptr;
     }
 
-    VerifyFrame(kGetResourceResponseFilter, frame);
+    VerifyFrame(kGetResourceResponseFilter, browser, frame);
 
     VerifyState(kGetResourceResponseFilter, request, response);
 
@@ -1947,7 +1972,7 @@ class SubresourceResponseTest : public RoutingTestHandler {
       return;
     }
 
-    VerifyFrame(kOnResourceLoadComplete, frame);
+    VerifyFrame(kOnResourceLoadComplete, browser, frame);
 
     VerifyState(kOnResourceLoadComplete, request, response);
 
@@ -1979,7 +2004,7 @@ class SubresourceResponseTest : public RoutingTestHandler {
       return;
     }
 
-    VerifyFrame(kOnProtocolExecution, frame);
+    VerifyFrame(kOnProtocolExecution, browser, frame);
 
     EXPECT_TRUE(custom_scheme_);
     EXPECT_TRUE(unhandled_);
@@ -2016,7 +2041,7 @@ class SubresourceResponseTest : public RoutingTestHandler {
 
     EXPECT_STREQ(kSubresourceProcessMsg, request.ToString().c_str());
 
-    VerifyFrame(kOnQuery, frame);
+    VerifyFrame(kOnQuery, browser, frame);
 
     callback->Success("");
 
@@ -2307,6 +2332,9 @@ class SubresourceResponseTest : public RoutingTestHandler {
                                             const CefString& mime_type,
                                             CefResponse::HeaderMap header_map,
                                             const std::string& body) {
+    // These tests require fresh resource callbacks, including when another
+    // lease already loaded this script into Blink's renderer-side cache.
+    header_map.insert({"Cache-Control", "no-store"});
     CefRefPtr<CefStreamReader> stream = CefStreamReader::CreateForData(
         const_cast<char*>(body.c_str()), body.size());
 
@@ -2422,12 +2450,43 @@ class SubresourceResponseTest : public RoutingTestHandler {
     return callback == kOnBeforeResourceLoad || callback == kOnResourceResponse;
   }
 
-  void VerifyFrame(Callback callback, CefRefPtr<CefFrame> frame) const {
-    EXPECT_TRUE(frame);
+  void VerifyFrame(Callback callback,
+                   CefRefPtr<CefBrowser> browser,
+                   CefRefPtr<CefFrame> frame) {
+    ASSERT_TRUE(frame) << callback;
 
     EXPECT_NE(subframe_, frame->IsMain()) << callback;
-    EXPECT_STREQ(frame_id_.c_str(), frame->GetIdentifier().ToString().c_str())
-        << callback;
+    if (!subframe_ && IsIncomplete() &&
+        callback == kGetResourceRequestHandler) {
+      // Incomplete requests finish after browser closure. Capture their main
+      // frame ID on IO before CloseBrowserAsync can initiate destruction.
+      EXPECT_TRUE(frame_id_.empty());
+      frame_id_ = frame->GetIdentifier();
+    }
+    if (subframe_ || IsIncomplete()) {
+      EXPECT_STREQ(frame_id_.c_str(), frame->GetIdentifier().ToString().c_str())
+          << callback;
+    } else {
+      // GetFrame() in the resource request wrapper snapshots the current main
+      // frame on IO. UI can commit this lease's navigation before the callback
+      // gets here, detaching the previous lease's frame in the meantime.
+      // Accept only that known, detached frame for IO callbacks. OnQuery runs
+      // on UI after commit and must always identify the new main frame.
+      if (reused_navigation_ && callback != kOnQuery &&
+          frame->GetIdentifier() == previous_main_frame_id_ &&
+          !frame->IsValid()) {
+        EXPECT_IO_THREAD();
+        return;
+      }
+      // Use the callback's browser, not TestHandler's UI-owned reference that
+      // OnBeforeClose clears. GetMainFrame may also be null during destruction;
+      // report an unexpected closure as a test failure instead of crashing.
+      ASSERT_TRUE(browser) << callback;
+      const auto main_frame = browser->GetMainFrame();
+      ASSERT_TRUE(main_frame) << callback;
+      EXPECT_EQ(main_frame->GetIdentifier(), frame->GetIdentifier())
+          << callback;
+    }
   }
 
   void VerifyState(Callback callback,
@@ -2605,8 +2664,10 @@ class SubresourceResponseTest : public RoutingTestHandler {
   const bool unhandled_;
   const bool subframe_;
 
+  bool reused_navigation_ = false;
   int browser_id_ = 0;
   std::string frame_id_;
+  std::string previous_main_frame_id_;
   uint64_t request_id_ = 0U;
 
   int resource_handler_created_ct_ = 0;
@@ -2731,7 +2792,11 @@ class RedirectResponseTest : public TestHandler {
           request_context, request_context_handler);
     }
 
-    CreateBrowser(kResourceTestHtml, request_context);
+    if (via_request_context_handler_) {
+      CreateBrowser(kResourceTestHtml, request_context);
+    } else {
+      CreateReusableBrowser(kResourceTestHtml);
+    }
     SetTestTimeout();
   }
 
@@ -3102,8 +3167,8 @@ class RedirectResponseTest : public TestHandler {
         CefRefPtr<CefCallback> callback) override {
       EXPECT_IO_THREAD();
 
-      if (request->GetResourceType() == RT_FAVICON) {
-        // Ignore favicon requests.
+      if (test_->TestHandler::OnBeforeResourceLoad(browser, frame, request,
+                                                   callback) == RV_CANCEL) {
         return RV_CANCEL;
       }
 
@@ -3316,11 +3381,14 @@ class BeforeResourceLoadTest : public TestHandler {
   explicit BeforeResourceLoadTest(TestMode mode) : test_mode_(mode) {}
 
   void RunTest() override {
-    AddResource(kResourceTestHtml, "<html><body>Test</body></html>",
+    AddResource(kResourceTestHtml,
+                "<html><body>" + GetCurrentTestName() + "</body></html>",
                 "text/html");
-    AddResource(kResourceTestHtml2, "<html><body>Test2</body></html>",
-                "text/html");
-    CreateBrowser(kResourceTestHtml);
+    AddResource(
+        kResourceTestHtml2,
+        "<html><body>" + GetCurrentTestName() + " (page 2)</body></html>",
+        "text/html");
+    CreateReusableBrowser(kResourceTestHtml);
     SetTestTimeout();
   }
 
@@ -3331,8 +3399,8 @@ class BeforeResourceLoadTest : public TestHandler {
       CefRefPtr<CefCallback> callback) override {
     EXPECT_IO_THREAD();
 
-    if (request->GetResourceType() == RT_FAVICON) {
-      // Ignore favicon requests.
+    if (TestHandler::OnBeforeResourceLoad(browser, frame, request, callback) ==
+        RV_CANCEL) {
       return RV_CANCEL;
     }
 
@@ -3876,7 +3944,7 @@ class ResponseFilterTestHandler : public TestHandler {
     AddResource(kResponseFilterTestUrl, resource, "text/html");
 
     // Create the browser.
-    CreateBrowser(kResponseFilterTestUrl);
+    CreateReusableBrowser(kResponseFilterTestUrl);
 
     // Time out the test after a reasonable period of time.
     SetTestTimeout();
@@ -4049,7 +4117,7 @@ class WorkerFetchTestHandler : public RoutingTestHandler {
                 "text/javascript");
     AddResource(kFetchURL, R"({"result":"worker fetch handled"})",
                 "application/json");
-    CreateBrowser(kPageURL);
+    CreateReusableBrowser(kPageURL);
     SetTestTimeout();
   }
 

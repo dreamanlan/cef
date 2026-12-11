@@ -1,8 +1,8 @@
 diff --git src/dawn/tests/BUILD.gn src/dawn/tests/BUILD.gn
-index 685133842f2c0e8ab290c75c4d721608ca27d48a..3faeb6b445d2388ccbe15d7b9905916cb9b9a0bb 100644
+index ae6d9fac7771b552c1b622ac46f44e3f20b50f3b..cf6b0af7114d03fbb0db32bb52220993b5232cac 100644
 --- src/dawn/tests/BUILD.gn
 +++ src/dawn/tests/BUILD.gn
-@@ -104,7 +104,7 @@ if (!dawn_use_built_dxc && build_with_chromium && is_win) {
+@@ -105,7 +105,7 @@ if (!dawn_use_built_dxc && build_with_chromium && is_win) {
    # end-to-end test in Chromium.
    copy("copy_dxc_binary") {
      sources = [

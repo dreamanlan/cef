@@ -251,6 +251,10 @@ class CefBrowserHostBase : public CefBrowserHost,
   void ReplaceMisspelling(const CefString& word) override;
   void AddWordToDictionary(const CefString& word) override;
   void SendKeyEvent(const CefKeyEvent& event) override;
+  void SendMouseEvent(const CefMouseInputEvent& event) override;
+  void SendGestureEvent(const CefGestureInputEvent& event) override;
+  void SendWheelEvent(const CefWheelInputEvent& event) override;
+  void SendKeyboardEvent(const CefKeyboardInputEvent& event) override;
   void SendMouseClickEvent(const CefMouseEvent& event,
                            MouseButtonType type,
                            bool mouseUp,
@@ -259,6 +263,7 @@ class CefBrowserHostBase : public CefBrowserHost,
   void SendMouseWheelEvent(const CefMouseEvent& event,
                            int deltaX,
                            int deltaY) override;
+  void SendTouchEvent(const CefTouchEvent& event) override;
   bool SendDevToolsMessage(const void* message, size_t message_size) override;
   int ExecuteDevToolsMethod(int message_id,
                             const CefString& method,
@@ -356,12 +361,11 @@ class CefBrowserHostBase : public CefBrowserHost,
   // CefBrowserContentsDelegate::RenderViewReady.
   void ConfigureAutoResize();
 
-  // Called from CefBrowserContentsDelegate::FindReply.
-  bool HandleFindReply(int request_id,
-                       int number_of_matches,
-                       const gfx::Rect& selection_rect,
-                       int active_match_ordinal,
-                       bool final_update);
+  // Called from CefBrowserContentsDelegate::ResizeDueToAutoResize.
+  void SetAutoResizeSize(const gfx::Size& size);
+
+  // Called after FindTabHelper has processed a reply.
+  bool HandleFindReply();
 
   const find_in_page::FindNotificationDetails& last_search_result() const {
     return last_search_result_;
@@ -521,6 +525,8 @@ class CefBrowserHostBase : public CefBrowserHost,
     gfx::Size max;
   };
   std::optional<AutoResizeConstraints> auto_resize_;
+  // Last reported size, used when disabling auto-resize.
+  gfx::Size auto_resize_size_;
 
   // Runtime override for CDP accessibility tree viewport collapse.
   std::optional<bool> ax_viewport_collapse_;

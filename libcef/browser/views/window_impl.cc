@@ -17,10 +17,12 @@
 #include "cef/libcef/browser/views/view_util.h"
 #include "cef/libcef/browser/views/widget.h"
 #include "cef/libcef/browser/views/window_view.h"
+#include "cef/libcef/common/api_version_util.h"
 #include "components/constrained_window/constrained_window_views.h"
 #include "ui/base/mojom/menu_source_type.mojom.h"
 #include "ui/base/test/ui_controls.h"
 #include "ui/compositor/compositor.h"
+#include "ui/events/blink/web_input_event.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/views/controls/button/menu_button.h"
 #include "ui/views/controls/menu/menu_runner.h"
@@ -111,9 +113,7 @@ class CefUnhandledKeyEventHandler : public ui::EventHandler {
       return;
     }
 
-    CefKeyEvent cef_event;
-    if (GetCefKeyEvent(*event, cef_event) &&
-        window_impl_->OnKeyEvent(cef_event)) {
+    if (window_impl_->OnKeyboardEvent(ui::MakeWebKeyboardEvent(*event))) {
       event->StopPropagation();
     }
   }
@@ -541,9 +541,18 @@ bool CefWindowImpl::CanHandleAccelerators() const {
   return false;
 }
 
-bool CefWindowImpl::OnKeyEvent(const CefKeyEvent& event) {
+bool CefWindowImpl::OnKeyboardEvent(const blink::WebKeyboardEvent& event) {
   if (delegate()) {
-    return delegate()->OnKeyEvent(this, event);
+    if (CEF_API_IS_ADDED(15800)) {
+      CefKeyboardInputEvent cef_event;
+      if (GetCefKeyboardInputEvent(event, cef_event) &&
+          delegate()->OnKeyboardEvent(this, cef_event)) {
+        return true;
+      }
+    }
+    CefKeyEvent cef_event;
+    return GetCefKeyEvent(event, cef_event) &&
+           delegate()->OnKeyEvent(this, cef_event);
   }
   return false;
 }
@@ -709,13 +718,13 @@ void CefWindowImpl::SendKeyPress(int key_code, uint32_t event_flags) {
     }
 
     int flags = ui::EF_NONE;
-    if (event_flags & EVENTFLAG_CONTROL_DOWN) {
+    if (event_flags & CEF_EVENTFLAG_CONTROL_DOWN) {
       flags |= ui::EF_CONTROL_DOWN;
     }
-    if (event_flags & EVENTFLAG_SHIFT_DOWN) {
+    if (event_flags & CEF_EVENTFLAG_SHIFT_DOWN) {
       flags |= ui::EF_SHIFT_DOWN;
     }
-    if (event_flags & EVENTFLAG_ALT_DOWN) {
+    if (event_flags & CEF_EVENTFLAG_ALT_DOWN) {
       flags |= ui::EF_ALT_DOWN;
     }
     // Use PressAndReleaseKeyAndModifierKeys which properly presses modifier
@@ -728,9 +737,9 @@ void CefWindowImpl::SendKeyPress(int key_code, uint32_t event_flags) {
 
   ui_controls::SendKeyPress(native_window,
                             static_cast<ui::KeyboardCode>(key_code),
-                            !!(event_flags & EVENTFLAG_CONTROL_DOWN),
-                            !!(event_flags & EVENTFLAG_SHIFT_DOWN),
-                            !!(event_flags & EVENTFLAG_ALT_DOWN),
+                            !!(event_flags & CEF_EVENTFLAG_CONTROL_DOWN),
+                            !!(event_flags & CEF_EVENTFLAG_SHIFT_DOWN),
+                            !!(event_flags & CEF_EVENTFLAG_ALT_DOWN),
                             false);  // Command key is not supported by Aura.
 }
 
@@ -774,9 +783,9 @@ void CefWindowImpl::SendMouseEvents(cef_mouse_button_type_t button,
     }
 
     int flag = ui::EF_LEFT_MOUSE_BUTTON;
-    if (button == MBT_MIDDLE) {
+    if (button == CEF_MOUSE_BUTTON_MIDDLE) {
       flag = ui::EF_MIDDLE_MOUSE_BUTTON;
-    } else if (button == MBT_RIGHT) {
+    } else if (button == CEF_MOUSE_BUTTON_RIGHT) {
       flag = ui::EF_RIGHT_MOUSE_BUTTON;
     }
 
@@ -791,9 +800,9 @@ void CefWindowImpl::SendMouseEvents(cef_mouse_button_type_t button,
 #endif
 
   ui_controls::MouseButton type = ui_controls::LEFT;
-  if (button == MBT_MIDDLE) {
+  if (button == CEF_MOUSE_BUTTON_MIDDLE) {
     type = ui_controls::MIDDLE;
-  } else if (button == MBT_RIGHT) {
+  } else if (button == CEF_MOUSE_BUTTON_RIGHT) {
     type = ui_controls::RIGHT;
   }
 

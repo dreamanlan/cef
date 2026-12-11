@@ -229,9 +229,7 @@ bool CefBrowserViewImpl::HandleKeyboardEvent(
 
   // Give the CefWindowDelegate a chance to handle the event.
   if (auto* window_impl = cef_window_impl()) {
-    CefKeyEvent cef_event;
-    if (GetCefKeyEvent(event, cef_event) &&
-        window_impl->OnKeyEvent(cef_event)) {
+    if (window_impl->OnKeyboardEvent(event)) {
       return true;
     }
   }
@@ -258,7 +256,7 @@ CefRefPtr<CefView> CefBrowserViewImpl::GetChromeToolbar() {
 void CefBrowserViewImpl::SetPreferAccelerators(bool prefer_accelerators) {
   CEF_REQUIRE_VALID_RETURN_VOID();
   if (web_view()) {
-    web_view()->set_allow_accelerators(prefer_accelerators);
+    web_view()->set_allow_accelerators_deprecated(prefer_accelerators);
   }
 }
 

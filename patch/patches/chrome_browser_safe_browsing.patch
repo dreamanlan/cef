@@ -1,8 +1,8 @@
 diff --git chrome/browser/safe_browsing/BUILD.gn chrome/browser/safe_browsing/BUILD.gn
-index 091f14ebdee03ee7ad2ab2194c325285a42b698e..b3c9b918a41efe73c6ca8f1711d5ba1222273b90 100644
+index 4d2a4dffb5bb20ca10cba0d660e59c193ce10052..18e8f7c3cbd17a6c7ece9efacbd5037b738922c6 100644
 --- chrome/browser/safe_browsing/BUILD.gn
 +++ chrome/browser/safe_browsing/BUILD.gn
-@@ -48,6 +48,7 @@ static_library("safe_browsing") {
+@@ -45,6 +45,7 @@ static_library("safe_browsing") {
      "//chrome/browser/optimization_guide",
      "//chrome/browser/password_manager",
      "//chrome/browser/password_manager/factories",
@@ -10,7 +10,7 @@ index 091f14ebdee03ee7ad2ab2194c325285a42b698e..b3c9b918a41efe73c6ca8f1711d5ba12
      "//chrome/browser/preloading/prefetch/no_state_prefetch",
      "//chrome/browser/profiles",
      "//chrome/browser/profiles:profile",
-@@ -67,6 +68,7 @@ static_library("safe_browsing") {
+@@ -64,6 +65,7 @@ static_library("safe_browsing") {
      "//components/enterprise/buildflags",
      "//components/enterprise/common:strings",
      "//components/enterprise/obfuscation/core:enterprise_obfuscation",

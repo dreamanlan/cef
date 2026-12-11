@@ -9,6 +9,7 @@
 
 #include <map>
 #include <set>
+#include <string>
 #include <vector>
 
 #include "base/memory/raw_ptr.h"
@@ -18,6 +19,7 @@
 #include "cef/include/cef_base.h"
 #include "cef/include/cef_browser.h"
 #include "cef/libcef/browser/alloy/alloy_browser_host_impl.h"
+#include "cef/libcef/browser/osr/external_begin_frame_request_state.h"
 #include "cef/libcef/browser/osr/host_display_client_osr.h"
 #include "cef/libcef/browser/osr/motion_event_osr.h"
 #include "components/viz/common/frame_sinks/begin_frame_source.h"
@@ -175,9 +177,10 @@ class CefRenderWidgetHostViewOSR
   void UpdateTooltipUnderCursor(const std::u16string& tooltip_text) override;
   input::CursorManager* GetCursorManager() override;
   gfx::Size GetCompositorViewportPixelSize() override;
-  void CopyFromSurface(
+  void CopyFromSurfaceImpl(
       const gfx::Rect& src_rect,
       const gfx::Size& output_size,
+      bool is_copy_request_secure,
       base::TimeDelta timeout,
       base::OnceCallback<void(const content::CopyFromSurfaceResult&)> callback)
       override;
@@ -234,11 +237,20 @@ class CefRenderWidgetHostViewOSR
       content::TextInputManager* text_input_manager,
       RenderWidgetHostViewBase* updated_view,
       bool did_update_state) override;
+  void OnImeCompositionRangeChanged(
+      content::TextInputManager* text_input_manager,
+      RenderWidgetHostViewBase* updated_view,
+      bool character_bounds_changed) override;
+  void OnTextSelectionChanged(content::TextInputManager* text_input_manager,
+                              RenderWidgetHostViewBase* updated_view) override;
 
   // ui::GestureProviderClient implementation.
   void ProcessAckedTouchEvent(
       const input::TouchEventWithLatencyInfo& touch,
       blink::mojom::InputEventResultState ack_result) override;
+  void GestureEventAck(const blink::WebGestureEvent& event,
+                       blink::mojom::InputEventResultSource ack_source,
+                       blink::mojom::InputEventResultState ack_result) override;
   void OnGestureEvent(const ui::GestureEventData& gesture) override;
 
   bool InstallTransparency();
@@ -252,6 +264,7 @@ class CefRenderWidgetHostViewOSR
   void SendExternalBeginFrame();
   void SendKeyEvent(const input::NativeWebKeyboardEvent& event);
   void SendMouseEvent(const blink::WebMouseEvent& event);
+  void SendGestureEvent(const blink::WebGestureEvent& event);
   void SendMouseWheelEvent(const blink::WebMouseWheelEvent& event);
   void SendTouchEvent(const CefTouchEvent& event);
   bool ShouldRouteEvents() const;
@@ -357,6 +370,28 @@ class CefRenderWidgetHostViewOSR
   void InvalidateInternal(const gfx::Rect& bounds_in_pixels);
 
   void RequestImeCompositionUpdate(bool start_monitoring);
+  content::RenderWidgetHostImpl* GetFocusedWidgetForIme();
+
+  // Monitoring belongs to the widget where composition started, which may
+  // differ from the focused widget when composition ends or is retargeted.
+  base::WeakPtr<content::RenderWidgetHostImpl> ime_monitoring_widget_;
+
+  void NotifyImeCompositionRangeChanged(
+      const gfx::Range& range,
+      const std::optional<std::vector<gfx::Rect>>& character_bounds);
+
+  void NotifyTextSelectionChanged(content::RenderWidgetHostImpl* widget,
+                                  const std::u16string& text,
+                                  const gfx::Range& range);
+
+  // Coordinate selection notifications from SelectionChanged and editable
+  // TextInputState updates. Widget/node identity distinguishes focused editors
+  // with otherwise identical selections; a weak pointer avoids retaining a
+  // destroyed widget.
+  base::WeakPtr<content::RenderWidgetHostImpl> selection_widget_;
+  int selection_node_id_ = 0;
+  std::u16string selected_text_;
+  gfx::Range selected_range_ = gfx::Range::InvalidRange();
 
   viz::FrameSinkId AllocateFrameSinkId();
 
@@ -410,7 +445,7 @@ class CefRenderWidgetHostViewOSR
   // Provides |source_id| for BeginFrameArgs that we create.
   viz::StubBeginFrameSource begin_frame_source_;
   uint64_t begin_frame_number_ = viz::BeginFrameArgs::kStartingFrameNumber;
-  bool begin_frame_pending_ = false;
+  CefExternalBeginFrameRequestState begin_frame_request_state_;
 
   bool use_shared_texture_ = false;
   bool sync_frame_rate_ = false;

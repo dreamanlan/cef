@@ -844,6 +844,7 @@ void CefBrowserHostBase::SetAutoResizeEnabled(bool enabled,
   }
 
   if (enabled) {
+    auto_resize_size_ = gfx::Size();
     auto_resize_ =
         AutoResizeConstraints{gfx::Size(min_size.width, min_size.height),
                               gfx::Size(max_size.width, max_size.height)};
@@ -869,7 +870,16 @@ void CefBrowserHostBase::ConfigureAutoResize() {
   if (auto_resize_) {
     view->EnableAutoResize(auto_resize_->min, auto_resize_->max);
   } else {
-    view->DisableAutoResize(gfx::Size());
+    // Keep the last auto-sized dimensions, as Chromium's GuestViewBase does.
+    view->DisableAutoResize(auto_resize_size_);
+    auto_resize_size_ = gfx::Size();
+  }
+}
+
+void CefBrowserHostBase::SetAutoResizeSize(const gfx::Size& size) {
+  CEF_REQUIRE_UIT();
+  if (auto_resize_) {
+    auto_resize_size_ = size;
   }
 }
 
@@ -1030,6 +1040,62 @@ void CefBrowserHostBase::AddWordToDictionary(const CefString& word) {
     spellcheck_platform::AddWord(spellcheck->platform_spell_checker(), word);
   }
 #endif
+}
+
+void CefBrowserHostBase::SendTouchEvent(const CefTouchEvent& event) {
+  if (!CEF_CURRENTLY_ON_UIT()) {
+    CEF_POST_TASK(CEF_UIT, base::BindOnce(&CefBrowserHostBase::SendTouchEvent,
+                                          this, event));
+    return;
+  }
+  if (platform_delegate_) {
+    platform_delegate_->SendTouchEvent(event);
+  }
+}
+
+void CefBrowserHostBase::SendMouseEvent(const CefMouseInputEvent& event) {
+  if (!CEF_CURRENTLY_ON_UIT()) {
+    CEF_POST_TASK(CEF_UIT, base::BindOnce(&CefBrowserHostBase::SendMouseEvent,
+                                          this, event));
+    return;
+  }
+  if (platform_delegate_) {
+    platform_delegate_->SendMouseEvent(event);
+  }
+}
+
+void CefBrowserHostBase::SendGestureEvent(const CefGestureInputEvent& event) {
+  if (!CEF_CURRENTLY_ON_UIT()) {
+    CEF_POST_TASK(CEF_UIT, base::BindOnce(&CefBrowserHostBase::SendGestureEvent,
+                                          this, event));
+    return;
+  }
+  if (platform_delegate_) {
+    platform_delegate_->SendGestureEvent(event);
+  }
+}
+
+void CefBrowserHostBase::SendWheelEvent(const CefWheelInputEvent& event) {
+  if (!CEF_CURRENTLY_ON_UIT()) {
+    CEF_POST_TASK(CEF_UIT, base::BindOnce(&CefBrowserHostBase::SendWheelEvent,
+                                          this, event));
+    return;
+  }
+  if (platform_delegate_) {
+    platform_delegate_->SendWheelEvent(event);
+  }
+}
+
+void CefBrowserHostBase::SendKeyboardEvent(const CefKeyboardInputEvent& event) {
+  if (!CEF_CURRENTLY_ON_UIT()) {
+    CEF_POST_TASK(
+        CEF_UIT,
+        base::BindOnce(&CefBrowserHostBase::SendKeyboardEvent, this, event));
+    return;
+  }
+  if (platform_delegate_) {
+    platform_delegate_->SendKeyboardEvent(event);
+  }
 }
 
 void CefBrowserHostBase::SendKeyEvent(const CefKeyEvent& event) {
@@ -1467,11 +1533,7 @@ CefBrowserHostBase::GetJavaScriptDialogManager() {
   return javascript_dialog_manager_.get();
 }
 
-bool CefBrowserHostBase::HandleFindReply(int request_id,
-                                         int number_of_matches,
-                                         const gfx::Rect& selection_rect,
-                                         int active_match_ordinal,
-                                         bool final_update) {
+bool CefBrowserHostBase::HandleFindReply() {
   auto web_contents = GetWebContents();
   if (!web_contents) {
     return false;
@@ -1480,8 +1542,9 @@ bool CefBrowserHostBase::HandleFindReply(int request_id,
   auto find_in_page =
       find_in_page::FindTabHelper::FromWebContents(web_contents);
 
-  find_in_page->HandleFindReply(request_id, number_of_matches, selection_rect,
-                                active_match_ordinal, final_update);
+  if (!find_in_page) {
+    return false;
+  }
   if (!(find_in_page->find_result() == last_search_result_)) {
     last_search_result_ = find_in_page->find_result();
     return true;

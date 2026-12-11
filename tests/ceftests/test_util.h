@@ -16,10 +16,19 @@
 #include "include/cef_values.h"
 #include "include/views/cef_browser_view.h"
 #include "include/views/cef_window.h"
+#include "tests/ceftests/test_handler.h"
 #include "tests/ceftests/test_suite.h"
 
 CefTime CefTimeFrom(CefBaseTime value);
 CefBaseTime CefBaseTimeFrom(const CefTime& value);
+
+// Change visibility of a top-level native test browser on the UI thread.
+// Returns false when native visibility control is unavailable.
+bool SetNativeTestBrowserVisible(CefRefPtr<CefBrowser> browser, bool visible);
+
+// Returns the native window's resize capability, or nullopt on platforms where
+// this query is unavailable. Call on the UI thread with a visible browser.
+std::optional<bool> IsNativeTestBrowserResizable(CefRefPtr<CefBrowser> browser);
 
 // Test that CefRequest::HeaderMap objects are equal. Multiple values with the
 // same key are allowed, but not duplicate entries with the same key/value. If
@@ -97,6 +106,13 @@ bool UseAlloyStyleBrowserGlobal();
 // Only used in combination with Views.
 bool UseAlloyStyleWindowGlobal();
 
+// Returns true if --reuse-test-browsers-timing enables browser reuse
+// diagnostics.
+bool IsBrowserReuseTimingEnabled();
+
+// Returns the current GoogleTest name as Suite.Test, or empty outside a test.
+std::string GetCurrentTestName();
+
 // Determine the Views window title based on the style of |window| and
 // optionally |browser_view|.
 std::string ComputeViewsWindowTitle(CefRefPtr<CefWindow> window,
@@ -155,6 +171,16 @@ using RCInitCallback = base::OnceCallback<void(CefRefPtr<CefRequestContext>)>;
 void CreateTestRequestContext(TestRequestContextMode mode,
                               const std::string& cache_path,
                               RCInitCallback init_callback);
+
+// Equivalent opt-in creation retaining the context identity for browser reuse.
+// Disk cases use a shared path when enabled, otherwise |cache_path|.
+// Global modes return a default handle; use GetGlobalContext when an explicit
+// context is needed. Context and browser lifecycle tests must use ordinary
+// creation. Clean up registrations and pending work before releasing a browser.
+void CreateReusableTestRequestContext(
+    TestRequestContextMode mode,
+    const std::string& cache_path,
+    base::OnceCallback<void(TestHandler::ReusableRequestContext)> callback);
 
 // Run a single test without additional test modes.
 #define RC_TEST_SINGLE(test_case_name, test_name, test_class, rc_mode,   \

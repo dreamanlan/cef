@@ -48,12 +48,15 @@ constexpr bool kUseHttpsServerScheme = false;
 const char kMimeTypeHtml[] = "text/html";
 const char kMimeTypeText[] = "text/plain";
 
-const char kDefaultHtml[] = "<html><body>TEST</body></html>";
 const char kDefaultText[] = "TEST";
 const char kDefaultCookie[] = "testCookie=testVal";
 
 const char kSuccessMsg[] = "CorsTestHandler.Success";
 const char kFailureMsg[] = "CorsTestHandler.Failure";
+
+std::string GetDefaultHtml() {
+  return "<html><body>" + GetCurrentTestName() + "</body></html>";
+}
 
 // Source that will handle the request.
 enum class HandlerType {
@@ -168,7 +171,7 @@ struct Resource {
   Resource(HandlerType request_handler,
            const std::string& request_path,
            const std::string& mime_type = kMimeTypeHtml,
-           const std::string& data = kDefaultHtml,
+           const std::string& data = GetDefaultHtml(),
            int status = 200) {
     Init(request_handler, request_path, mime_type, data, status);
   }
@@ -177,7 +180,7 @@ struct Resource {
   void Init(HandlerType request_handler,
             const std::string& request_path,
             const std::string& mime_type = kMimeTypeHtml,
-            const std::string& data = kDefaultHtml,
+            const std::string& data = GetDefaultHtml(),
             int status = 200) {
     handler = request_handler;
     path = request_path;
@@ -512,7 +515,8 @@ class CorsTestHandler : public RoutingTestHandler {
       } else {
         resource->failure_query_ct++;
       }
-      TriggerDestroyTestIfDone();
+      TriggerDestroyTestIfDone(resource->failure_query_ct >
+                               resource->expected_failure_query_ct);
       return true;
     }
     return false;
@@ -537,6 +541,11 @@ class CorsTestHandler : public RoutingTestHandler {
 
     EXPECT_TRUE(expected) << "Unexpected console message: "
                           << message.ToString();
+
+    // The console message may arrive after the final query or load event.
+    if (expected) {
+      TriggerDestroyTestIfDone();
+    }
     return TestHandler::OnConsoleMessage(browser, level, message, source, line);
   }
 
@@ -547,25 +556,27 @@ class CorsTestHandler : public RoutingTestHandler {
     setup_->Validate();
 
     main_url_ = setup_->GetMainURL();
-    CreateBrowser(main_url_);
+    CreateReusableBrowser(main_url_);
 
     if (shutting_down_) {
       StopServer();
     }
   }
 
-  void TriggerDestroyTestIfDone() {
-    CefPostTask(TID_UI,
-                base::BindOnce(&CorsTestHandler::DestroyTestIfDone, this));
+  void TriggerDestroyTestIfDone(bool unexpected_failure = false) {
+    CefPostTask(TID_UI, base::BindOnce(&CorsTestHandler::DestroyTestIfDone,
+                                       this, unexpected_failure));
   }
 
-  void DestroyTestIfDone() {
+  void DestroyTestIfDone(bool unexpected_failure) {
     CEF_REQUIRE_UI_THREAD();
     if (shutting_down_) {
       return;
     }
 
-    if (setup_->IsDone()) {
+    // Unexpected failure queries make the success expectations unreachable.
+    // Report the unmet expectations during cleanup instead of timing out.
+    if (unexpected_failure || setup_->IsDone()) {
       DestroyTest();
     }
   }
@@ -668,8 +679,8 @@ std::string GetFailureMsgJS() {
 }
 
 std::string GetDefaultSuccessMsgHtml() {
-  return "<html><body>TEST<script>" + GetSuccessMsgJS() +
-         "</script></body></html>";
+  return "<html><body>" + GetCurrentTestName() + "<script>" +
+         GetSuccessMsgJS() + "</script></body></html>";
 }
 
 }  // namespace
@@ -817,13 +828,14 @@ void SetupCookieExpectations(CookieTestSetup* setup,
 
 std::string GetIframeMainHtml(const std::string& iframe_url,
                               const std::string& sandbox_attribs) {
-  return "<html><body>TEST<iframe src=\"" + iframe_url + "\" sandbox=\"" +
-         sandbox_attribs + "\"></iframe></body></html>";
+  return "<html><body>" + GetCurrentTestName() + "<iframe src=\"" + iframe_url +
+         "\" sandbox=\"" + sandbox_attribs + "\"></iframe></body></html>";
 }
 
 std::string GetIframeSubHtml() {
   // Try to script the parent frame, then send the SuccessMsg.
-  return "<html><body>TEST<script>try { parent.document.body; } catch "
+  return "<html><body>" + GetCurrentTestName() +
+         "<script>try { parent.document.body; } catch "
          "(exception) { console.log(exception.toString()); }" +
          GetSuccessMsgJS() + "</script></body></html>";
 }

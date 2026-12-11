@@ -49,6 +49,7 @@
 #include "content/public/common/content_switches.h"
 #include "media/base/video_frame.h"
 #include "media/capture/mojom/video_capture_buffer.mojom.h"
+#include "ui/base/ime/text_input_flags.h"
 #include "ui/compositor/compositor.h"
 #include "ui/events/blink/blink_event_util.h"
 #include "ui/events/gesture_detection/gesture_provider_config_helper.h"
@@ -778,14 +779,16 @@ uint32_t CefRenderWidgetHostViewOSR::GetCaptureSequenceNumber() const {
   return latest_capture_sequence_number_;
 }
 
-void CefRenderWidgetHostViewOSR::CopyFromSurface(
+void CefRenderWidgetHostViewOSR::CopyFromSurfaceImpl(
     const gfx::Rect& src_rect,
     const gfx::Size& output_size,
+    bool is_copy_request_secure,
     base::TimeDelta timeout,
     base::OnceCallback<void(const content::CopyFromSurfaceResult&)> callback) {
   if (delegated_frame_host_) {
     delegated_frame_host_->CopyFromCompositingSurface(
-        src_rect, output_size, timeout, std::move(callback));
+        src_rect, output_size, is_copy_request_secure, timeout,
+        std::move(callback));
   }
 }
 
@@ -869,7 +872,8 @@ void CefRenderWidgetHostViewOSR::ImeSetComposition(
     const CefRange& replacement_range,
     const CefRange& selection_range) {
   TRACE_EVENT0("cef", "CefRenderWidgetHostViewOSR::ImeSetComposition");
-  if (!render_widget_host_) {
+  auto* widget = GetFocusedWidgetForIme();
+  if (!widget) {
     return;
   }
 
@@ -880,16 +884,17 @@ void CefRenderWidgetHostViewOSR::ImeSetComposition(
         ui::ImeTextSpan::Type::kComposition, line.range.from, line.range.to,
         line.thick ? ui::ImeTextSpan::Thickness::kThick
                    : ui::ImeTextSpan::Thickness::kThin,
-        GetImeUnderlineStyle(line.style), line.background_color, line.color,
-        std::vector<std::string>());
+        GetImeUnderlineStyle(line.style), line.background_color);
+    web_underlines.back().underline_color = line.color;
+    web_underlines.back().text_color = line.color;
   }
   gfx::Range range(replacement_range.from, replacement_range.to);
 
   // Start Monitoring for composition updates before we set.
   RequestImeCompositionUpdate(true);
 
-  render_widget_host_->ImeSetComposition(
-      text, web_underlines, range, selection_range.from, selection_range.to);
+  widget->ImeSetComposition(text, web_underlines, range, selection_range.from,
+                            selection_range.to);
 }
 
 void CefRenderWidgetHostViewOSR::ImeCommitText(
@@ -897,13 +902,14 @@ void CefRenderWidgetHostViewOSR::ImeCommitText(
     const CefRange& replacement_range,
     int relative_cursor_pos) {
   TRACE_EVENT0("cef", "CefRenderWidgetHostViewOSR::ImeCommitText");
-  if (!render_widget_host_) {
+  auto* widget = GetFocusedWidgetForIme();
+  if (!widget) {
     return;
   }
 
   gfx::Range range(replacement_range.from, replacement_range.to);
-  render_widget_host_->ImeCommitText(text, std::vector<ui::ImeTextSpan>(),
-                                     range, relative_cursor_pos);
+  widget->ImeCommitText(text, std::vector<ui::ImeTextSpan>(), range,
+                        relative_cursor_pos);
 
   // Stop Monitoring for composition updates after we are done.
   RequestImeCompositionUpdate(false);
@@ -911,11 +917,12 @@ void CefRenderWidgetHostViewOSR::ImeCommitText(
 
 void CefRenderWidgetHostViewOSR::ImeFinishComposingText(bool keep_selection) {
   TRACE_EVENT0("cef", "CefRenderWidgetHostViewOSR::ImeFinishComposingText");
-  if (!render_widget_host_) {
+  auto* widget = GetFocusedWidgetForIme();
+  if (!widget) {
     return;
   }
 
-  render_widget_host_->ImeFinishComposingText(keep_selection);
+  widget->ImeFinishComposingText(keep_selection);
 
   // Stop Monitoring for composition updates after we are done.
   RequestImeCompositionUpdate(false);
@@ -923,11 +930,12 @@ void CefRenderWidgetHostViewOSR::ImeFinishComposingText(bool keep_selection) {
 
 void CefRenderWidgetHostViewOSR::ImeCancelComposition() {
   TRACE_EVENT0("cef", "CefRenderWidgetHostViewOSR::ImeCancelComposition");
-  if (!render_widget_host_) {
+  auto* widget = GetFocusedWidgetForIme();
+  if (!widget) {
     return;
   }
 
-  render_widget_host_->ImeCancelComposition();
+  widget->ImeCancelComposition();
 
   // Stop Monitoring for composition updates after we are done.
   RequestImeCompositionUpdate(false);
@@ -938,11 +946,12 @@ void CefRenderWidgetHostViewOSR::SelectionChanged(const std::u16string& text,
                                                   const gfx::Range& range) {
   RenderWidgetHostViewBase::SelectionChanged(text, offset, range);
 
-  if (!browser_impl_.get()) {
+  if (!browser_impl_ || !render_widget_host_ ||
+      render_widget_host_ != GetFocusedWidgetForIme()) {
     return;
   }
 
-  CefString selected_text;
+  std::u16string selected_text;
   if (!range.is_empty() && !text.empty()) {
     size_t pos = range.GetMin() - offset;
     size_t n = range.length();
@@ -951,13 +960,38 @@ void CefRenderWidgetHostViewOSR::SelectionChanged(const std::u16string& text,
     }
   }
 
-  CefRefPtr<CefRenderHandler> handler =
-      browser_impl_->GetClient()->GetRenderHandler();
-  CHECK(handler);
+  NotifyTextSelectionChanged(render_widget_host_, selected_text, range);
+}
 
-  CefRange cef_range(range.start(), range.end());
-  handler->OnTextSelectionChanged(browser_impl_.get(), selected_text,
-                                  cef_range);
+void CefRenderWidgetHostViewOSR::NotifyTextSelectionChanged(
+    content::RenderWidgetHostImpl* widget,
+    const std::u16string& text,
+    const gfx::Range& range) {
+  auto* manager = GetTextInputManager();
+  const auto* state = manager && manager->GetActiveWidget() == widget
+                          ? manager->GetTextInputState()
+                          : nullptr;
+  const int node_id = state ? state->node_id : 0;
+  const bool redact_text =
+      state &&
+      (state->type == ui::TEXT_INPUT_TYPE_PASSWORD ||
+       (state->flags & (ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD |
+                        ui::TEXT_INPUT_FLAG_HAS_BEEN_CUSTOM_PASSWORD)));
+  const std::u16string selected_text = redact_text ? std::u16string() : text;
+  if (selection_widget_.get() == widget && selection_node_id_ == node_id &&
+      selected_text_ == selected_text && selected_range_ == range) {
+    return;
+  }
+
+  selection_widget_ = widget->GetWeakPtr();
+  selection_node_id_ = node_id;
+  selected_text_ = selected_text;
+  selected_range_ = range;
+
+  auto handler = browser_impl_->GetClient()->GetRenderHandler();
+  CHECK(handler);
+  handler->OnTextSelectionChanged(browser_impl_->GetBrowser(), selected_text,
+                                  CefRange(range.start(), range.end()));
 }
 
 const viz::LocalSurfaceId& CefRenderWidgetHostViewOSR::GetLocalSurfaceId()
@@ -1049,10 +1083,12 @@ void CefRenderWidgetHostViewOSR::DidNavigate() {
 
 void CefRenderWidgetHostViewOSR::OnFrameComplete(
     const viz::BeginFrameAck& ack) {
-  DCHECK(begin_frame_pending_);
+  DCHECK(begin_frame_request_state_.pending());
   DCHECK_EQ(begin_frame_source_.source_id(), ack.frame_id.source_id);
   DCHECK_EQ(begin_frame_number_, ack.frame_id.sequence_number);
-  begin_frame_pending_ = false;
+  if (begin_frame_request_state_.Acknowledge()) {
+    SendExternalBeginFrame();
+  }
 }
 
 void CefRenderWidgetHostViewOSR::OnRenderFrameMetadataChangedAfterActivation(
@@ -1207,14 +1243,15 @@ void CefRenderWidgetHostViewOSR::Invalidate(
 void CefRenderWidgetHostViewOSR::SendExternalBeginFrame() {
   DCHECK(external_begin_frame_enabled_);
 
-  if (begin_frame_pending_) {
+  if (!begin_frame_request_state_.Request()) {
     return;
   }
-  begin_frame_pending_ = true;
 
-  base::TimeTicks frame_time = base::TimeTicks::Now();
-  base::TimeTicks deadline = base::TimeTicks();
-  base::TimeDelta interval = viz::BeginFrameArgs::DefaultInterval();
+  SetFrameRate();
+  const base::TimeTicks frame_time = base::TimeTicks::Now();
+  // Match the compositor and capture interval, including frame-rate updates.
+  const base::TimeDelta interval = base::Microseconds(frame_rate_threshold_us_);
+  const base::TimeTicks deadline = frame_time + interval;
 
   viz::BeginFrameArgs begin_frame_args = viz::BeginFrameArgs::Create(
       BEGINFRAME_FROM_HERE, begin_frame_source_.source_id(),
@@ -1233,7 +1270,7 @@ void CefRenderWidgetHostViewOSR::SendExternalBeginFrame() {
         base::BindOnce(&CefRenderWidgetHostViewOSR::OnFrameComplete,
                        weak_ptr_factory_.GetWeakPtr()));
   } else {
-    begin_frame_pending_ = false;
+    begin_frame_request_state_.Cancel();
   }
 
   if (!IsPopupWidget() && popup_host_view_) {
@@ -1405,11 +1442,22 @@ void CefRenderWidgetHostViewOSR::SendMouseWheelEvent(
 
   ui::LatencyInfo latency_info = CreateLatencyInfo(web_event);
   if (render_widget_host_ && render_widget_host_->GetView()) {
-    mouse_wheel_phase_handler_.SendWheelEndForTouchpadScrollingIfNeeded(false);
+    const bool should_route = ShouldRouteEvents();
+    const bool precise =
+        web_event.delta_units == ui::ScrollGranularity::kScrollByPrecisePixel;
+    if (!precise) {
+      mouse_wheel_phase_handler_.SendWheelEndForTouchpadScrollingIfNeeded(
+          should_route);
+    }
     mouse_wheel_phase_handler_.AddPhaseIfNeededAndScheduleEndEvent(
-        web_event, false, /*is_fling_capable=*/false);
+        web_event, should_route, /*is_fling_capable=*/precise);
+    // Let the phase handler defer the end to allow momentum scrolling to
+    // start, or send it immediately when momentum is explicitly blocked.
+    if (web_event.phase == blink::WebMouseWheelEvent::kPhaseEnded) {
+      return;
+    }
 
-    if (ShouldRouteEvents()) {
+    if (should_route) {
       render_widget_host_->delegate()
           ->GetInputEventRouter()
           ->RouteMouseWheelEvent(this, &web_event, latency_info);
@@ -1535,7 +1583,38 @@ void CefRenderWidgetHostViewOSR::OnUpdateTextInputStateCalled(
     content::TextInputManager* text_input_manager,
     content::RenderWidgetHostViewBase* updated_view,
     bool did_update_state) {
-  const auto state = text_input_manager->GetTextInputState();
+  if (!browser_impl_) {
+    return;
+  }
+
+  auto state = text_input_manager->GetTextInputState();
+  auto* widget = text_input_manager->GetActiveWidget();
+  if (!widget) {
+    selection_widget_.reset();
+    selection_node_id_ = 0;
+    selected_text_.clear();
+    selected_range_ = gfx::Range::InvalidRange();
+  } else if (widget == updated_view->host() &&
+             widget == GetFocusedWidgetForIme() && state) {
+    // Composition changes do not always produce SelectionChanged. Native
+    // Chromium text-input clients instead read the current editable selection
+    // from TextInputState. Neither did_update_state (input type/flags) nor
+    // show_ime_if_needed (virtual keyboard) indicates a selection change.
+    const auto& range = state->selection;
+    std::u16string text;
+    if (range.IsValid() && !range.is_empty() && state->value &&
+        range.GetMax() <= state->value->size()) {
+      text = state->value->substr(range.GetMin(), range.length());
+    }
+    auto weak_this = weak_ptr_factory_.GetWeakPtr();
+    NotifyTextSelectionChanged(widget, text, range);
+    // Client callbacks can close the browser or change the focused editor.
+    if (!weak_this || !browser_impl_) {
+      return;
+    }
+    state = text_input_manager->GetTextInputState();
+  }
+
   if (state && !state->show_ime_if_needed) {
     return;
   }
@@ -1565,6 +1644,15 @@ void CefRenderWidgetHostViewOSR::ProcessAckedTouchEvent(
                                      event_consumed, false);
 }
 
+void CefRenderWidgetHostViewOSR::GestureEventAck(
+    const blink::WebGestureEvent& event,
+    blink::mojom::InputEventResultSource ack_source,
+    blink::mojom::InputEventResultState ack_result) {
+  // Like the native views, resume a touchpad zoom gesture only after its
+  // synthetic wheel event was left unhandled by the renderer.
+  ForwardTouchpadZoomEventIfNecessary(event, ack_result);
+}
+
 void CefRenderWidgetHostViewOSR::OnGestureEvent(
     const ui::GestureEventData& gesture) {
   if ((gesture.type() == ui::EventType::kGesturePinchBegin ||
@@ -1579,6 +1667,26 @@ void CefRenderWidgetHostViewOSR::OnGestureEvent(
 
   // without this check, forwarding gestures does not work!
   if (web_event.GetType() == blink::WebInputEvent::Type::kUndefined) {
+    return;
+  }
+
+  SendGestureEvent(web_event);
+}
+
+void CefRenderWidgetHostViewOSR::SendGestureEvent(
+    const blink::WebGestureEvent& web_event) {
+  if (!render_widget_host_ || !render_widget_host_->GetView()) {
+    return;
+  }
+
+  if (!IsPopupWidget() && popup_host_view_ &&
+      popup_host_view_->popup_position_.Contains(
+          web_event.PositionInWidget().x(), web_event.PositionInWidget().y())) {
+    blink::WebGestureEvent popup_event(web_event);
+    popup_event.SetPositionInWidget(
+        web_event.PositionInWidget() -
+        popup_host_view_->popup_position_.OffsetFromOrigin());
+    popup_host_view_->SendGestureEvent(popup_event);
     return;
   }
 
@@ -1661,8 +1769,14 @@ void CefRenderWidgetHostViewOSR::OnPaint(const gfx::Rect& damage_rect,
   rcList.emplace_back(rect_in_pixels.x(), rect_in_pixels.y(),
                       rect_in_pixels.width(), rect_in_pixels.height());
 
+  // The client may close the browser and destroy this object from within the
+  // callback.
+  auto weak_this = weak_ptr_factory_.GetWeakPtr();
   handler->OnPaint(browser_impl_.get(), IsPopupWidget() ? PET_POPUP : PET_VIEW,
                    rcList, pixels, pixel_size.width(), pixel_size.height());
+  if (!weak_this) {
+    return;
+  }
 
   // Release the resize hold when we reach the desired size.
   if (hold_resize_) {
@@ -1697,9 +1811,15 @@ void CefRenderWidgetHostViewOSR::OnAcceleratedPaint(
   rcList.emplace_back(rect_in_pixels.x(), rect_in_pixels.y(),
                       rect_in_pixels.width(), rect_in_pixels.height());
 
+  // The client may close the browser and destroy this object from within the
+  // callback.
+  auto weak_this = weak_ptr_factory_.GetWeakPtr();
   handler->OnAcceleratedPaint(browser_impl_.get(),
                               IsPopupWidget() ? PET_POPUP : PET_VIEW, rcList,
                               info);
+  if (!weak_this) {
+    return;
+  }
 
   // Release the resize hold when we reach the desired size.
   if (hold_resize_) {
@@ -1925,13 +2045,79 @@ void CefRenderWidgetHostViewOSR::InvalidateInternal(
 
 void CefRenderWidgetHostViewOSR::RequestImeCompositionUpdate(
     bool start_monitoring) {
-  if (!render_widget_host_) {
+  auto* widget = start_monitoring ? GetFocusedWidgetForIme() : nullptr;
+  if (ime_monitoring_widget_.get() != widget) {
+    if (ime_monitoring_widget_) {
+      ime_monitoring_widget_->RequestCompositionUpdates(false, false);
+    }
+    ime_monitoring_widget_.reset();
+  }
+  if (widget) {
+    widget->RequestCompositionUpdates(false, true);
+    ime_monitoring_widget_ = widget->GetWeakPtr();
+  }
+}
+
+content::RenderWidgetHostImpl*
+CefRenderWidgetHostViewOSR::GetFocusedWidgetForIme() {
+  if (render_widget_host_ && render_widget_host_->delegate()) {
+    return render_widget_host_->delegate()->GetFocusedRenderWidgetHost(
+        render_widget_host_);
+  }
+  return render_widget_host_;
+}
+
+void CefRenderWidgetHostViewOSR::OnImeCompositionRangeChanged(
+    content::TextInputManager* text_input_manager,
+    RenderWidgetHostViewBase* updated_view,
+    bool character_bounds_changed) {
+  // This view receives its own widget's callbacks directly. Child widgets
+  // report via TextInputManager, which also transforms their bounds into root
+  // view coordinates.
+  if (updated_view == this ||
+      updated_view->host() != GetFocusedWidgetForIme()) {
     return;
   }
-  render_widget_host_->RequestCompositionUpdates(false, start_monitoring);
+  // Focus and text-input state updates can arrive independently. The getter
+  // below returns the active widget's cached bounds, which may still belong
+  // to the previously focused widget. Do not forward them as a child update.
+  if (text_input_manager->GetActiveWidget() != updated_view->host()) {
+    return;
+  }
+  if (const auto* info = text_input_manager->GetCompositionRangeInfo()) {
+    NotifyImeCompositionRangeChanged(
+        info->range, character_bounds_changed
+                         ? std::make_optional(info->character_bounds)
+                         : std::nullopt);
+  }
+}
+
+void CefRenderWidgetHostViewOSR::OnTextSelectionChanged(
+    content::TextInputManager* text_input_manager,
+    RenderWidgetHostViewBase* updated_view) {
+  if (updated_view == this || !browser_impl_ ||
+      updated_view->host() != GetFocusedWidgetForIme()) {
+    return;
+  }
+  if (const auto* selection =
+          text_input_manager->GetTextSelection(updated_view)) {
+    NotifyTextSelectionChanged(updated_view->host(), selection->selected_text(),
+                               selection->range());
+  }
 }
 
 void CefRenderWidgetHostViewOSR::ImeCompositionRangeChanged(
+    const gfx::Range& range,
+    const std::optional<std::vector<gfx::Rect>>& character_bounds) {
+  // A root-widget update may already be queued when focus moves to a child.
+  // Child updates are filtered by the TextInputManager observer above.
+  if (!render_widget_host_ || render_widget_host_ != GetFocusedWidgetForIme()) {
+    return;
+  }
+  NotifyImeCompositionRangeChanged(range, character_bounds);
+}
+
+void CefRenderWidgetHostViewOSR::NotifyImeCompositionRangeChanged(
     const gfx::Range& range,
     const std::optional<std::vector<gfx::Rect>>& character_bounds) {
   if (browser_impl_.get()) {

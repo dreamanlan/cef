@@ -9,18 +9,64 @@
 #include <cstdlib>
 
 #include "include/base/cef_callback.h"
+#include "include/base/cef_logging.h"
 #include "include/cef_base.h"
 #include "include/cef_command_line.h"
 #include "include/cef_request_context_handler.h"
 #include "include/test/cef_test_helpers.h"
 #include "include/wrapper/cef_closure_task.h"
 #include "include/wrapper/cef_helpers.h"
+#include "include/wrapper/cef_scoped_temp_dir.h"
+#include "tests/ceftests/test_handler.h"
 #include "tests/gtest/include/gtest/gtest.h"
 #include "tests/shared/common/client_switches.h"
 #include "tests/shared/common/string_util.h"
 
 #if defined(OS_LINUX)
 #include "tests/shared/browser/util_linux.h"
+#endif
+
+#if !defined(OS_MAC)
+std::optional<bool> IsNativeTestBrowserResizable(
+    CefRefPtr<CefBrowser> browser) {
+  CEF_REQUIRE_UI_THREAD();
+#if defined(OS_WIN)
+  const auto window =
+      GetAncestor(browser->GetHost()->GetWindowHandle(), GA_ROOT);
+  if (window) {
+    if (GetWindowLongPtr(window, GWL_STYLE) & WS_THICKFRAME) {
+      return true;
+    }
+    // Translucent windows omit WS_THICKFRAME and resize through custom frame
+    // hit-testing. Query the middle of the bottom border, avoiding corners.
+    RECT bounds;
+    if (GetWindowRect(window, &bounds)) {
+      return SendMessage(
+                 window, WM_NCHITTEST, 0,
+                 MAKELPARAM(bounds.left + (bounds.right - bounds.left) / 2,
+                            bounds.bottom - 1)) == HTBOTTOM;
+    }
+  }
+#endif
+  return std::nullopt;
+}
+
+bool SetNativeTestBrowserVisible(CefRefPtr<CefBrowser> browser, bool visible) {
+  CEF_REQUIRE_UI_THREAD();
+#if defined(OS_WIN)
+  const auto window =
+      GetAncestor(browser->GetHost()->GetWindowHandle(), GA_ROOT);
+  if (window) {
+    ShowWindow(window, visible ? SW_SHOW : SW_HIDE);
+    return true;
+  }
+#elif defined(OS_LINUX)
+  // XOpenDisplay/XCloseDisplay perform synchronous server round trips. Native
+  // Linux windows have no CEF visibility API, so use the pool's asynchronous
+  // idle-close fallback instead. Immediate sequential reuse remains available.
+#endif
+  return false;
+}
 #endif
 
 void TestMapEqual(const CefRequest::HeaderMap& map1,
@@ -322,6 +368,14 @@ bool UseAlloyStyleWindowGlobal() {
   return use_alloy_style;
 }
 
+bool IsBrowserReuseTimingEnabled() {
+  static const bool enabled = []() {
+    return CefCommandLine::GetGlobalCommandLine()->HasSwitch(
+        "reuse-test-browsers-timing");
+  }();
+  return enabled;
+}
+
 bool IsRunningOnWayland() {
 #if defined(OS_LINUX)
   static bool is_wayland =
@@ -330,6 +384,12 @@ bool IsRunningOnWayland() {
 #else
   return false;
 #endif
+}
+
+std::string GetCurrentTestName() {
+  const auto* test = testing::UnitTest::GetInstance()->current_test_info();
+  return test ? std::string(test->test_suite_name()) + "." + test->name()
+              : std::string();
 }
 
 std::string ComputeViewsWindowTitle(CefRefPtr<CefWindow> window,
@@ -433,6 +493,24 @@ void SendJavaScriptClickEvent(CefRefPtr<CefBrowser> browser,
       button = 2;
       buttons = 2;
       break;
+#if CEF_API_ADDED(15800)
+    case CEF_MOUSE_BUTTON_NONE:
+      button = -1;
+      buttons = 0;
+      break;
+    case CEF_MOUSE_BUTTON_BACK:
+      button = 3;
+      buttons = 8;
+      break;
+    case CEF_MOUSE_BUTTON_FORWARD:
+      button = 4;
+      buttons = 16;
+      break;
+    case CEF_MOUSE_BUTTON_ERASER:
+      button = 5;
+      buttons = 32;
+      break;
+#endif
   }
 
   // Map CEF modifiers to JavaScript event modifiers
@@ -556,6 +634,51 @@ void CreateTestRequestContext(TestRequestContextMode mode,
     CefRequestContext::CreateContext(CefRequestContext::GetGlobalContext(),
                                      rc_handler);
   }
+}
+
+void CreateReusableTestRequestContext(
+    TestRequestContextMode mode,
+    const std::string& cache_path,
+    base::OnceCallback<void(TestHandler::ReusableRequestContext)> callback) {
+  CHECK(!callback.is_null());
+  CHECK(cache_path.empty() || mode == TEST_RC_MODE_CUSTOM_WITH_HANDLER);
+  if (mode == TEST_RC_MODE_NONE || mode == TEST_RC_MODE_GLOBAL) {
+    CefPostTask(TID_UI, base::BindOnce(std::move(callback),
+                                       TestHandler::ReusableRequestContext()));
+    return;
+  }
+
+  const auto reuse = TestHandler::GetReusableBrowserStats();
+  CefPostTask(
+      TID_FILE_USER_VISIBLE,
+      base::BindOnce(
+          [](std::string cache_path, bool shared, bool is_global,
+             base::OnceCallback<void(TestHandler::ReusableRequestContext)>
+                 callback) {
+            CefRequestContextSettings settings;
+            if (!cache_path.empty()) {
+              if (shared) {
+                // RC modes use default settings. Keep one disk path for that
+                // configuration; isolated cases retain their unique paths.
+                static auto* shared_path = new CefString;
+                if (shared_path->empty()) {
+                  CefScopedTempDir directory;
+                  CHECK(directory.CreateUniqueTempDirUnderPath(
+                      CefTestSuite::GetInstance()->root_cache_path()));
+                  *shared_path = directory.Take();
+                  CefTestSuite::GetInstance()->RegisterTempDirectory(
+                      *shared_path);
+                }
+                CefString(&settings.cache_path) = *shared_path;
+              } else {
+                CefString(&settings.cache_path) = cache_path;
+              }
+            }
+            TestHandler::CreateReusableRequestContext(settings, is_global,
+                                                      std::move(callback));
+          },
+          cache_path, reuse.enabled && reuse.limit > 0,
+          mode == TEST_RC_MODE_GLOBAL_WITH_HANDLER, std::move(callback)));
 }
 
 CefTime CefTimeFrom(CefBaseTime value) {

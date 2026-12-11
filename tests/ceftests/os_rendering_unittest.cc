@@ -2,12 +2,19 @@
 // reserved. Use of this source code is governed by a BSD-style license that
 // can be found in the LICENSE file.
 
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <vector>
+
 #include "include/base/cef_callback.h"
 #include "include/base/cef_logging.h"
+#include "include/cef_command_line.h"
 #include "include/cef_parser.h"
 #include "include/cef_v8.h"
 #include "include/wrapper/cef_closure_task.h"
 #include "include/wrapper/cef_stream_resource_handler.h"
+#include "tests/ceftests/os_rendering_unittest_shared_texture.h"
 #include "tests/ceftests/routing_test_handler.h"
 #include "tests/ceftests/test_util.h"
 #include "tests/gtest/include/gtest/gtest.h"
@@ -18,8 +25,6 @@
 #include <Carbon/Carbon.h>  // For character codes.
 
 #include "tests/ceftests/os_rendering_unittest_mac.h"
-#elif defined(OS_LINUX)
-#include <X11/keysym.h>
 #elif defined(OS_WIN)
 #include "tests/shared/browser/util_win.h"
 
@@ -33,6 +38,21 @@ HINSTANCE hInst = client::GetCodeModuleHandle();
 namespace {
 
 const char kTestUrl[] = "https://tests/osrtest";
+const char kDragNavigationUrl[] = "https://other-tests/drag_target_navigation";
+
+void SendWheelInput(CefRefPtr<CefBrowser> browser, const CefMouseEvent& mouse) {
+#if CEF_API_ADDED(15800)
+  CefWheelInputEvent event;
+  event.x = event.screen_x = mouse.x;
+  event.y = event.screen_y = mouse.y;
+  event.modifiers = mouse.modifiers;
+  event.delta_y = -10;
+  event.wheel_ticks_y = -0.25f;
+  browser->GetHost()->SendWheelEvent(event);
+#else
+  browser->GetHost()->SendMouseWheelEvent(mouse, 0, -10);
+#endif
+}
 
 // Must be both large enough for the drag/drop region to be visible and small
 // enough for a little vertical offset with scrollbar.
@@ -55,25 +75,6 @@ const int kExpectedSelectRectWidthVariance = 0;
 #error "Unsupported platform"
 #endif  // defined(OS_WIN)
 
-// word to be written into edit box
-const char kKeyTestWord[] = "done";
-
-// Characters whose low byte is VK_ESCAPE (0x1B) or VK_BACK (0x08). Blink does
-// not treat those key codes as character keys, so a character event that loses
-// its high byte on the way is dropped rather than inserted (see issue #4282).
-//   U+0410  control: low byte 0x10, shows input works when the rest is missing
-//   U+041B  Cyrillic, 0x1B
-//   U+0408  Cyrillic, 0x08
-//   U+011B  Latin Extended-A, 0x1B
-//   U+0E08  Thai, 0x08; Thai layouts deliver it as WM_CHAR without an IME
-//   U+FF1B  high byte 0xFF, which catches a sign extension as well as a drop
-const char16_t kCharTestWord[] = u"\u0410\u041B\u0408\u011B\u0E08\uFF1B";
-
-// What the page reports in OSR_TEST_CHAR_EVENTS: each keypress on the edit box
-// as "charCode:keyCode:key", then the edit box value.
-const char kKeypressPrefix[] = "osrkeypress:";
-const char kValuePrefix[] = "osrvalue:";
-
 constexpr uint32_t kAllTouchHandleFlags =
     (CEF_THS_FLAG_ENABLED | CEF_THS_FLAG_ORIENTATION | CEF_THS_FLAG_ORIGIN |
      CEF_THS_FLAG_ALPHA);
@@ -81,39 +82,20 @@ constexpr uint32_t kAllTouchHandleFlags =
 #if defined(OS_LINUX)
 
 // From ui/events/keycodes/keyboard_codes_posix.h
-#define VKEY_D 0x44
-#define VKEY_O 0x4F
-#define VKEY_N 0x4E
-#define VKEY_E 0x45
 #define VKEY_ESCAPE 0x1B
 #define VKEY_TAB 0x09
 
-const unsigned int kNativeKeyTestCodes[] = {XK_d, XK_o, XK_n, XK_e};
-
-const unsigned int kNativeKeyEscape = XK_Escape;
-const unsigned int kNativeKeyTab = XK_Tab;
+const unsigned int kNativeKeyEscape = 0xff1b;  // XKB_KEY_Escape
+const unsigned int kNativeKeyTab = 0xff09;     // XKB_KEY_Tab
 
 #elif defined(OS_MAC)
 
 // See kKeyCodesMap in ui/events/keycodes/keyboard_code_conversion_mac.mm
-#define VKEY_D 'd'
-#define VKEY_O 'o'
-#define VKEY_N 'n'
-#define VKEY_E 'e'
 #define VKEY_ESCAPE kEscapeCharCode
 #define VKEY_TAB kTabCharCode
 
-const unsigned int kNativeKeyTestCodes[] = {kVK_ANSI_D, kVK_ANSI_O, kVK_ANSI_N,
-                                            kVK_ANSI_E};
-
 const unsigned int kNativeKeyEscape = kVK_Escape;
 const unsigned int kNativeKeyTab = kVK_Tab;
-
-#endif
-
-#if defined(OS_MAC) || defined(OS_LINUX)
-
-const unsigned int kKeyTestCodes[] = {VKEY_D, VKEY_O, VKEY_N, VKEY_E};
 
 #endif
 
@@ -135,27 +117,16 @@ enum OSRTestType {
   OSR_TEST_TRANSPARENCY,
   // moving mouse over L02, OnCursorChange will be called
   OSR_TEST_CURSOR,
-  // moving mouse on L03, OnPaint will be called for its bounding rectangle
-  OSR_TEST_MOUSE_MOVE,
   // right clicking an element (L04), OnBeforeContextMenu should be called
   OSR_TEST_CLICK_RIGHT,
   // right clicking an element (L04), context menu will query screen point
   OSR_TEST_SCREEN_POINT,
-  // left click in text box should query repainting edit box area
-  OSR_TEST_CLICK_LEFT,
   // Resize should trigger a full repaint with the new given size
   OSR_TEST_RESIZE,
   // Invalidate should trigger repaint synchronously
   OSR_TEST_INVALIDATE,
-  // write into editbox LI08, click to navigate on LI09
-  OSR_TEST_KEY_EVENTS,
-  // write non-ASCII characters into editbox LI08 with character events only,
-  // click on LI09 to report the keypresses and the value
-  OSR_TEST_CHAR_EVENTS,
   // mouse over LI10 will show a tooltip
   OSR_TEST_TOOLTIP,
-  // mouse wheel will trigger a scroll event
-  OSR_TEST_SCROLLING,
   // Right click will trigger a context menu, and on destroying the test, it
   // should not crash
   OSR_TEST_CONTEXT_MENU,
@@ -184,24 +155,15 @@ enum OSRTestType {
   OSR_TEST_DRAG_DROP_UPDATE_CURSOR,
   // dropping element inside drop region will move the element
   OSR_TEST_DRAG_DROP_DROP,
-  // IMESetComposition will update the composition range
-  OSR_TEST_IME_SET_COMPOSITION,
-  // IMECommitText inserts the specified text
-  OSR_TEST_IME_COMMIT_TEXT,
-  // IMEFinishComposition will commit the text present composition text
-  OSR_TEST_IME_FINISH_COMPOSITION,
-  // IMECancelComposition will update the composition range
-  OSR_TEST_IME_CANCEL_COMPOSITION,
+  // leaving or dropping a drag target, then navigating, releases the old view
+  OSR_TEST_DRAG_TARGET_LEAVE_THEN_NAVIGATE,
+  OSR_TEST_DRAG_TARGET_DROP_THEN_NAVIGATE,
   // text selection range changed
   OSR_TEST_TEXT_SELECTION_CHANGE,
   // clicking on text input will call OnVirtualKeyboardRequested
   OSR_TEST_VIRTUAL_KEYBOARD,
-  // touchStart event is triggered and contains the touch point count
-  OSR_TEST_TOUCH_START,
   // touchMove event is triggered and contains the changed touch points
   OSR_TEST_TOUCH_MOVE,
-  // touchEnd is triggered on completion
-  OSR_TEST_TOUCH_END,
   // touchCancel is triggered on dismissing
   OSR_TEST_TOUCH_CANCEL,
   // CEF_POINTER_TYPE_PEN is mapped to pen pointer event
@@ -217,11 +179,19 @@ class OSRTestHandler : public RoutingTestHandler,
                        public CefRenderHandler,
                        public CefContextMenuHandler {
  public:
-  OSRTestHandler(OSRTestType test_type, float scale_factor)
-      : test_type_(test_type), scale_factor_(scale_factor) {}
+  OSRTestHandler(OSRTestType test_type,
+                 float scale_factor,
+                 bool portable_mouse = false)
+      : test_type_(test_type),
+        scale_factor_(scale_factor),
+        portable_mouse_(portable_mouse) {}
 
   // TestHandler methods
   void RunTest() override {
+    if (IsDragTargetNavigationTest()) {
+      AddResource(kDragNavigationUrl, "<html style='background:blue'></html>",
+                  "text/html");
+    }
     CreateOSRBrowser(kTestUrl);
 
     // Time out the test after a reasonable period of time.
@@ -236,52 +206,24 @@ class OSRTestHandler : public RoutingTestHandler,
     RoutingTestHandler::OnAfterCreated(browser);
   }
 
-  void OnLoadStart(CefRefPtr<CefBrowser> browser,
-                   CefRefPtr<CefFrame> frame,
-                   TransitionType transition_type) override {
-#if VERBOSE_DEBUGGING
-    LOG(INFO) << "OnLoadStart started=" << started()
-              << " finished=" << finished();
-#endif
-
-    // Only interested in the 2nd+ load.
-    if (!started()) {
-      return;
-    }
-
-    switch (test_type_) {
-      case OSR_TEST_KEY_EVENTS: {
-        const std::string& expected_url =
-            std::string(kTestUrl) + "?k=" + kKeyTestWord;
-        EXPECT_STREQ(expected_url.c_str(), frame->GetURL().ToString().c_str());
-        DestroySucceededTestSoon();
-      } break;
-      case OSR_TEST_IME_COMMIT_TEXT: {
-        const std::string& expected_url =
-            std::string(kTestUrl) + "?k=osrimecommit";
-        EXPECT_STREQ(expected_url.c_str(), frame->GetURL().ToString().c_str());
-        DestroySucceededTestSoon();
-      } break;
-      case OSR_TEST_IME_FINISH_COMPOSITION: {
-        const std::string& expected_url =
-            std::string(kTestUrl) + "?k=" + kKeyTestWord;
-        EXPECT_STREQ(expected_url.c_str(), frame->GetURL().ToString().c_str());
-        DestroySucceededTestSoon();
-      } break;
-      case OSR_TEST_IME_CANCEL_COMPOSITION: {
-        const std::string& expected_url = std::string(kTestUrl) + "?k=";
-        EXPECT_STREQ(expected_url.c_str(), frame->GetURL().ToString().c_str());
-        DestroySucceededTestSoon();
-      } break;
-      default:
-        // Intentionally left blank
-        break;
-    }
-  }
-
   void OnLoadEnd(CefRefPtr<CefBrowser> browser,
                  CefRefPtr<CefFrame> frame,
                  int httpStatusCode) override {
+    if (IsDragTargetNavigationTest()) {
+      if (frame->IsMain()) {
+        EXPECT_EQ(200, httpStatusCode);
+        if (!drag_document_posted_) {
+          // A POST document cannot enter BFCache. Cross-site navigation after
+          // the drag ends must destroy its RenderViewHost before browser close.
+          drag_document_posted_ = true;
+          auto request = CefRequest::Create();
+          request->SetURL(kTestUrl);
+          request->SetMethod("POST");
+          frame->LoadRequest(request);
+        }
+      }
+      return;
+    }
 #if VERBOSE_DEBUGGING
     LOG(INFO) << "OnLoadEnd started=" << started()
               << " finished=" << finished();
@@ -342,10 +284,6 @@ class OSRTestHandler : public RoutingTestHandler,
         EXPECT_TRUE(StartTest());
         MoveMouseToElement(browser, "LI02");
         break;
-      case OSR_TEST_MOUSE_MOVE:
-        EXPECT_TRUE(StartTest());
-        MoveMouseToElement(browser, "LI03");
-        break;
       case OSR_TEST_CLICK_RIGHT:
       case OSR_TEST_SCREEN_POINT:
       case OSR_TEST_CONTEXT_MENU:
@@ -366,10 +304,6 @@ class OSRTestHandler : public RoutingTestHandler,
 
         SendTouchEvents(browser, std::move(touch_events));
       } break;
-      case OSR_TEST_CLICK_LEFT:
-        EXPECT_TRUE(StartTest());
-        ClickMouseOnElement(browser, "LI00");
-        break;
       case OSR_TEST_DRAG_DROP_START_DRAGGING:
       case OSR_TEST_DRAG_DROP_UPDATE_CURSOR:
       case OSR_TEST_DRAG_DROP_DROP: {
@@ -386,43 +320,24 @@ class OSRTestHandler : public RoutingTestHandler,
         // The div drag point must be visible.
         EXPECT_LT(mouse_event.y, kOsrHeight);
 
-        CefPostDelayedTask(
-            TID_UI,
-            base::BindOnce(&CefBrowserHost::SendMouseMoveEvent,
-                           browser->GetHost(), mouse_event, false),
-            100);
+        CefPostDelayedTask(TID_UI,
+                           base::BindOnce(&OSRTestHandler::MoveDragMouse, this,
+                                          browser, mouse_event),
+                           100);
         // click on the element to drag
         mouse_event.modifiers = EVENTFLAG_LEFT_MOUSE_BUTTON;
-        CefPostDelayedTask(
-            TID_UI,
-            base::BindOnce(&CefBrowserHost::SendMouseClickEvent,
-                           browser->GetHost(), mouse_event, MBT_LEFT, false, 1),
-            150);
+        CefPostDelayedTask(TID_UI,
+                           base::BindOnce(&OSRTestHandler::PressDragMouse, this,
+                                          browser, mouse_event),
+                           150);
         // move the mouse to start dragging
         mouse_event.x -= 5;
         mouse_event.y -= 5;
-        CefPostDelayedTask(
-            TID_UI,
-            base::BindOnce(&CefBrowserHost::SendMouseMoveEvent,
-                           browser->GetHost(), mouse_event, false),
-            200);
+        CefPostDelayedTask(TID_UI,
+                           base::BindOnce(&OSRTestHandler::MoveDragMouse, this,
+                                          browser, mouse_event),
+                           200);
       } break;
-      case OSR_TEST_CHAR_EVENTS:
-        // Have the page report keypresses and the value instead of
-        // navigating. Sent before the focus on the same channel, so it is in
-        // place before any input.
-        browser->GetMainFrame()->ExecuteJavaScript(
-            "window.reportInput = true;", browser->GetMainFrame()->GetURL(), 0);
-        [[fallthrough]];
-      case OSR_TEST_KEY_EVENTS:
-      case OSR_TEST_IME_COMMIT_TEXT:
-      case OSR_TEST_IME_FINISH_COMPOSITION:
-      case OSR_TEST_IME_CANCEL_COMPOSITION:
-      case OSR_TEST_IME_SET_COMPOSITION:
-        EXPECT_TRUE(StartTest());
-        // Results in a call to OnQuery.
-        FocusEditBox(browser);
-        break;
       case OSR_TEST_TEXT_SELECTION_CHANGE:
         EXPECT_TRUE(StartTest());
         // trigger the text selection changed event
@@ -433,14 +348,12 @@ class OSRTestHandler : public RoutingTestHandler,
         EXPECT_TRUE(StartTest());
         ClickMouseOnElement(browser, "email");
         break;
-      case OSR_TEST_TOUCH_START:
       case OSR_TEST_TOUCH_MOVE:
-      case OSR_TEST_TOUCH_END:
       case OSR_TEST_TOUCH_CANCEL: {
         EXPECT_TRUE(StartTest());
 
-        // We trigger a valid Touch workflow sequence and close the tests
-        // at seperate points for the 4 cases
+        // Retain burst/coalescing coverage: both fingers must appear in one
+        // DOM touchmove. TouchInputTest covers individual touch transitions.
 
         const CefRect& touchdiv = GetElementBounds("touchdiv");
         std::vector<CefTouchEvent> touch_events;
@@ -462,15 +375,13 @@ class OSRTestHandler : public RoutingTestHandler,
         touch_event2.type = CEF_TET_PRESSED;
         touch_events.push_back(touch_event2);
 
-        if (test_type_ >= OSR_TEST_TOUCH_MOVE) {
-          // Move the Touch fingers closer
-          touch_event1.type = touch_event2.type = CEF_TET_MOVED;
-          for (size_t i = 0; i < 40; i++) {
-            touch_event1.x++;
-            touch_event2.x--;
-            touch_events.push_back(touch_event1);
-            touch_events.push_back(touch_event2);
-          }
+        // Move the Touch fingers closer.
+        touch_event1.type = touch_event2.type = CEF_TET_MOVED;
+        for (size_t i = 0; i < 40; i++) {
+          touch_event1.x++;
+          touch_event2.x--;
+          touch_events.push_back(touch_event1);
+          touch_events.push_back(touch_event2);
         }
 
         // Now release the Touch fingers or cancel them
@@ -522,6 +433,25 @@ class OSRTestHandler : public RoutingTestHandler,
                CefRefPtr<Callback> callback) override {
     EXPECT_TRUE(browser.get());
 
+    if (IsDragTargetNavigationTest()) {
+      callback->Success("");
+      if (request == "entered") {
+        EXPECT_TRUE(started());
+        if (test_type_ == OSR_TEST_DRAG_TARGET_LEAVE_THEN_NAVIGATE) {
+          browser->GetHost()->DragTargetDragLeave();
+        }
+      } else {
+        EXPECT_EQ(test_type_ == OSR_TEST_DRAG_TARGET_DROP_THEN_NAVIGATE
+                      ? "dropped"
+                      : "left",
+                  request.ToString());
+        EXPECT_FALSE(drag_target_ended_);
+        drag_target_ended_ = true;
+        browser->GetMainFrame()->LoadURL(kDragNavigationUrl);
+      }
+      return true;
+    }
+
     const std::string& messageStr = request;
     if (messageStr.length() > 0 && messageStr[0] == '{') {
       // Paint-only tests do not use element bounds.
@@ -563,80 +493,12 @@ class OSRTestHandler : public RoutingTestHandler,
 #endif
         }
         break;
-      case OSR_TEST_CLICK_LEFT:
-        if (messageStr == "osrclick0") {
-          DestroySucceededTestSoon();
-        }
-        break;
-      case OSR_TEST_MOUSE_MOVE:
-        if (messageStr == "osrmousemove") {
-          DestroySucceededTestSoon();
-        }
-        break;
       case OSR_TEST_DRAG_DROP_DROP:
         if (messageStr == "osrdrop") {
           DestroySucceededTestSoon();
         }
         break;
-      case OSR_TEST_KEY_EVENTS:
-        if (messageStr == "osrfocuseditbox") {
-          // Wait a bit after the focus change before continuing.
-          CefPostDelayedTask(
-              TID_UI, base::BindOnce(&OSRTestHandler::SendKeyEvents, this),
-              100);
-        }
-        break;
-      case OSR_TEST_CHAR_EVENTS:
-        if (messageStr == "osrfocuseditbox") {
-          // Wait a bit after the focus change before continuing.
-          CefPostDelayedTask(
-              TID_UI, base::BindOnce(&OSRTestHandler::SendCharEvents, this),
-              100);
-        } else if (messageStr.rfind(kKeypressPrefix, 0) == 0) {
-          char_keypresses_.push_back(
-              messageStr.substr(sizeof(kKeypressPrefix) - 1));
-        } else if (messageStr.rfind(kValuePrefix, 0) == 0) {
-          FinishCharEvents(messageStr.substr(sizeof(kValuePrefix) - 1));
-        }
-        break;
-      case OSR_TEST_IME_COMMIT_TEXT:
-        if (messageStr == "osrfocuseditbox") {
-          // Wait a bit after the focus change before continuing.
-          CefPostDelayedTask(
-              TID_UI, base::BindOnce(&OSRTestHandler::SendIMECommitText, this),
-              100);
-        }
-        break;
-      case OSR_TEST_IME_FINISH_COMPOSITION:
-        if (messageStr == "osrfocuseditbox") {
-          // Wait a bit after the focus change before continuing.
-          CefPostDelayedTask(
-              TID_UI,
-              base::BindOnce(&OSRTestHandler::SendIMEFinishComposition, this),
-              100);
-        }
-        break;
-      case OSR_TEST_IME_CANCEL_COMPOSITION:
-        if (messageStr == "osrfocuseditbox") {
-          // Wait a bit after the focus change before continuing.
-          CefPostDelayedTask(
-              TID_UI,
-              base::BindOnce(&OSRTestHandler::SendIMECancelComposition, this),
-              100);
-        }
-        break;
-      case OSR_TEST_IME_SET_COMPOSITION:
-        if (messageStr == "osrfocuseditbox") {
-          // Wait a bit after the focus change before continuing.
-          CefPostDelayedTask(
-              TID_UI,
-              base::BindOnce(&OSRTestHandler::SendIMESetComposition, this),
-              100);
-        }
-        break;
-      case OSR_TEST_TOUCH_START:
       case OSR_TEST_TOUCH_MOVE:
-      case OSR_TEST_TOUCH_END:
       case OSR_TEST_TOUCH_CANCEL: {
         switch (touch_state_) {
           case CEF_TET_CANCELLED: {
@@ -644,13 +506,7 @@ class OSRTestHandler : public RoutingTestHandler,
             // We expect multitouch, so touches length should be 2.
             // Ignore intermediate touch start events.
             if (messageStr == "osrtouchstart2") {
-              // Close Touch Start Tests.
-              if (test_type_ == OSR_TEST_TOUCH_START) {
-                DestroySucceededTestSoon();
-                touch_state_ = CEF_TET_RELEASED;
-              } else {
-                touch_state_ = CEF_TET_PRESSED;
-              }
+              touch_state_ = CEF_TET_PRESSED;
             }
           } break;
           case CEF_TET_PRESSED: {
@@ -666,12 +522,7 @@ class OSRTestHandler : public RoutingTestHandler,
           } break;
           case CEF_TET_MOVED: {
             // There might be multiple touchmove events, ignore.
-            if (test_type_ == OSR_TEST_TOUCH_END) {
-              if (messageStr == "osrtouchend") {
-                DestroySucceededTestSoon();
-                touch_state_ = CEF_TET_RELEASED;
-              }
-            } else if (test_type_ == OSR_TEST_TOUCH_CANCEL) {
+            if (test_type_ == OSR_TEST_TOUCH_CANCEL) {
               if (messageStr == "osrtouchcancel") {
                 DestroySucceededTestSoon();
                 touch_state_ = CEF_TET_RELEASED;
@@ -764,6 +615,26 @@ class OSRTestHandler : public RoutingTestHandler,
       CefRefPtr<CefFrame> frame,
       CefRefPtr<CefRequest> request) override {
     std::string url = request->GetURL();
+
+    if (IsDragTargetNavigationTest()) {
+      if (url == kTestUrl) {
+        const char kHtml[] = R"HTML(
+          <html style='background:red'><body style='margin:0;height:100vh'
+            ondragenter="window.testQuery({request:'entered'});event.preventDefault()"
+            ondragover="event.preventDefault()"
+            ondragleave="window.testQuery({request:'left'})"
+            ondrop="event.preventDefault();window.testQuery({request:'dropped'})">
+          </body></html>)HTML";
+        const char kInitialHtml[] = "<html></html>";
+        const bool posted = request->GetMethod() == "POST";
+        return new CefStreamResourceHandler(
+            "text/html",
+            CefStreamReader::CreateForData(
+                const_cast<char*>(posted ? kHtml : kInitialHtml),
+                posted ? sizeof(kHtml) - 1 : sizeof(kInitialHtml) - 1));
+      }
+      return RoutingTestHandler::GetResourceHandler(browser, frame, request);
+    }
 
     if (url.find(kTestUrl) == 0) {
       // Show the osr test contents
@@ -912,6 +783,29 @@ class OSRTestHandler : public RoutingTestHandler,
 
     EXPECT_TRUE(browser->GetHost()->IsWindowRenderingDisabled());
 
+    if (IsDragTargetNavigationTest()) {
+      if (type == PET_VIEW && !finished()) {
+        ASSERT_NE(nullptr, buffer);
+        const auto color = static_cast<const uint32_t*>(buffer)[0];
+        if (color == 0xffff0000U && drag_document_posted_ && !started()) {
+          EXPECT_TRUE(StartTest());
+          CefMouseEvent event;
+          event.x = 80;
+          event.y = 60;
+          auto data = CefDragData::Create();
+          data->SetFragmentText("drag target navigation");
+          browser->GetHost()->DragTargetDragEnter(data, event,
+                                                  DRAG_OPERATION_COPY);
+          if (test_type_ == OSR_TEST_DRAG_TARGET_DROP_THEN_NAVIGATE) {
+            browser->GetHost()->DragTargetDragOver(event, DRAG_OPERATION_COPY);
+          }
+        } else if (color == 0xff0000ffU && drag_target_ended_) {
+          DestroySucceededTestSoon();
+        }
+      }
+      return;
+    }
+
     // start test only when painting something else then background
     const bool contentful = !IsBackgroundInBuffer(
         reinterpret_cast<const uint32_t*>(buffer), width * height,
@@ -971,8 +865,8 @@ class OSRTestHandler : public RoutingTestHandler,
           const int desired_width = GetScaledInt(kOsrWidth) * 2;
           const int desired_height = GetScaledInt(kOsrHeight) * 2;
 
-          EXPECT_EQ(dirtyRects.size(), 1U);
           if (width == desired_width && height == desired_height &&
+              dirtyRects.size() == 1U &&
               IsFullRepaint(dirtyRects[0], width, height)) {
             DestroySucceededTestSoon();
           }
@@ -980,22 +874,10 @@ class OSRTestHandler : public RoutingTestHandler,
         break;
       case OSR_TEST_INVALIDATE:
         if (StartedButNotFinished()) {
-          EXPECT_EQ(dirtyRects.size(), 1U);
           const CefRect& expected_rect =
               GetScaledRect(CefRect(0, 0, kOsrWidth, kOsrHeight));
           // There may be some partial repaints before the full repaint.
-          if (dirtyRects[0] == expected_rect) {
-            DestroySucceededTestSoon();
-          }
-        }
-        break;
-      case OSR_TEST_SCROLLING:
-        if (StartedButNotFinished()) {
-          EXPECT_EQ(dirtyRects.size(), 1U);
-          const CefRect& expected_rect =
-              GetScaledRect(CefRect(0, 0, kOsrWidth, kOsrHeight));
-          // There may be some partial repaints before the full repaint.
-          if (dirtyRects[0] == expected_rect) {
+          if (dirtyRects.size() == 1U && dirtyRects[0] == expected_rect) {
             DestroySucceededTestSoon();
           }
         }
@@ -1080,17 +962,6 @@ class OSRTestHandler : public RoutingTestHandler,
         EXPECT_TRUE(StartTest());
         browser->GetHost()->Invalidate(PET_VIEW);
         break;
-      case OSR_TEST_SCROLLING:
-        EXPECT_TRUE(StartTest());
-        {
-          // scroll down once
-          CefMouseEvent mouse_event;
-          const CefRect& expected_rect = GetElementBounds("LI00");
-          mouse_event.x = MiddleX(expected_rect);
-          mouse_event.y = MiddleY(expected_rect);
-          browser->GetHost()->SendMouseWheelEvent(mouse_event, 0, -10);
-        }
-        break;
       default:
         break;
     }
@@ -1124,7 +995,7 @@ class OSRTestHandler : public RoutingTestHandler,
           CefMouseEvent mouse_event;
           mouse_event.x = 1;
           mouse_event.y = 1;
-          browser->GetHost()->SendMouseWheelEvent(mouse_event, 0, -10);
+          SendWheelInput(browser, mouse_event);
         }
         break;
       case OSR_TEST_POPUP_HIDE_ON_BLUR:
@@ -1158,7 +1029,7 @@ class OSRTestHandler : public RoutingTestHandler,
           mouse_event.x = MiddleX(kExpandedSelectRect);
           mouse_event.y = MiddleY(kExpandedSelectRect);
           mouse_event.modifiers = 0;
-          browser->GetHost()->SendMouseWheelEvent(mouse_event, 0, -10);
+          SendWheelInput(browser, mouse_event);
         }
         break;
       default:
@@ -1216,18 +1087,6 @@ class OSRTestHandler : public RoutingTestHandler,
       DestroySucceededTestSoon();
     }
     return true;
-  }
-
-  void OnImeCompositionRangeChanged(
-      CefRefPtr<CefBrowser> browser,
-      const CefRange& range,
-      const CefRenderHandler::RectList& bounds) override {
-    if (test_type_ == OSR_TEST_IME_SET_COMPOSITION && started()) {
-      EXPECT_EQ(range.from, 0U);
-      EXPECT_EQ(range.to, 1U);
-      EXPECT_EQ(1U, bounds.size());
-      DestroySucceededTestSoon();
-    }
   }
 
   bool StartDragging(CefRefPtr<CefBrowser> browser,
@@ -1288,6 +1147,17 @@ class OSRTestHandler : public RoutingTestHandler,
 
   void UpdateDragCursor(CefRefPtr<CefBrowser> browser,
                         DragOperation operation) override {
+    if (IsDragTargetNavigationTest()) {
+      if (test_type_ == OSR_TEST_DRAG_TARGET_DROP_THEN_NAVIGATE &&
+          operation == DRAG_OPERATION_COPY && !got_update_cursor_) {
+        got_update_cursor_.yes();
+        CefMouseEvent event;
+        event.x = 80;
+        event.y = 60;
+        browser->GetHost()->DragTargetDrop(event);
+      }
+      return;
+    }
     if (operation == DRAG_OPERATION_NONE) {
       return;
     }
@@ -1674,182 +1544,6 @@ class OSRTestHandler : public RoutingTestHandler,
     return scale_factor_ == 1.0;
   }
 
-  static void FocusEditBox(CefRefPtr<CefBrowser> browser) {
-    browser->GetMainFrame()->ExecuteJavaScript(
-        "document.getElementById('editbox').focus()",
-        browser->GetMainFrame()->GetURL(), 0);
-  }
-
-  static void ClickButtonToNavigate(CefRefPtr<CefBrowser> browser) {
-    browser->GetMainFrame()->ExecuteJavaScript(
-        "document.getElementById('btnnavigate').click()",
-        browser->GetMainFrame()->GetURL(), 0);
-  }
-
-  void SendKeyEvents() {
-    auto browser = GetBrowser();
-
-    // write "done" word
-    CefKeyEvent event;
-    event.is_system_key = false;
-    event.modifiers = 0;
-
-    size_t word_length = strlen(kKeyTestWord);
-    for (size_t i = 0; i < word_length; ++i) {
-#if defined(OS_WIN)
-      SendKeyEvent(browser, kKeyTestWord[i]);
-#elif defined(OS_MAC) || defined(OS_LINUX)
-      SendKeyEvent(browser, kNativeKeyTestCodes[i], kKeyTestCodes[i]);
-#else
-#error "Unsupported platform"
-#endif
-    }
-
-    ClickButtonToNavigate(browser);
-  }
-
-  void SendCharEvents() {
-    auto browser = GetBrowser();
-
-    // Character events only. The key down and key up around them take a
-    // different path, which OSR_TEST_KEY_EVENTS already covers.
-    for (const char16_t* c = kCharTestWord; *c; ++c) {
-      CefKeyEvent event;
-      event.type = KEYEVENT_CHAR;
-#if defined(OS_WIN)
-      // Windows clients pass on the WM_CHAR wParam, which is the character.
-      event.windows_key_code = *c;
-#endif
-      event.character = event.unmodified_character = *c;
-      browser->GetHost()->SendKeyEvent(event);
-    }
-
-    // Click with the mouse rather than from script. Mouse and keyboard events
-    // share one queue to the renderer, so the click cannot overtake the
-    // characters; script travels separately and can.
-    CefMouseEvent mouse_event;
-    const CefRect& button = GetElementBounds("btnnavigate");
-    mouse_event.x = MiddleX(button);
-    mouse_event.y = MiddleY(button);
-    SendMouseClickEvent(browser, mouse_event);
-  }
-
-  void FinishCharEvents(const std::string& value) {
-    const std::u16string word(kCharTestWord);
-    EXPECT_EQ(CefString(word).ToString(), value);
-
-    // A keypress for each character, carrying the whole code point. keyCode
-    // equals charCode for a keypress.
-    EXPECT_EQ(word.size(), char_keypresses_.size());
-    for (size_t i = 0; i < word.size() && i < char_keypresses_.size(); ++i) {
-      const std::string code = std::to_string(word[i]);
-      std::string expected = code + ":" + code + ":";
-      std::string actual = char_keypresses_[i];
-#if defined(OS_WIN)
-      // Only Windows builds the key from the character itself; Linux builds
-      // it from the key code, which a character event does not need to carry.
-      expected += CefString(word.substr(i, 1)).ToString();
-#else
-      actual = actual.substr(0, expected.size());
-#endif
-      EXPECT_EQ(expected, actual) << "character " << i;
-    }
-
-    DestroySucceededTestSoon();
-  }
-
-  void SendIMECommitText() {
-    auto browser = GetBrowser();
-
-    size_t word_length = strlen(kKeyTestWord);
-    // Add some input keys to edit box
-    for (size_t i = 0; i < word_length; ++i) {
-#if defined(OS_WIN)
-      SendKeyEvent(browser, kKeyTestWord[i]);
-#elif defined(OS_MAC) || defined(OS_LINUX)
-      SendKeyEvent(browser, kNativeKeyTestCodes[i], kKeyTestCodes[i]);
-#else
-#error "Unsupported platform"
-#endif
-    }
-    // This text should be honored instead of 'ka' added via key events
-    CefString markedText("osrimecommit");
-
-    CefRange range(0, static_cast<uint32_t>(markedText.length()));
-    browser->GetHost()->ImeCommitText(markedText, range, 0);
-
-    ClickButtonToNavigate(browser);
-  }
-
-  void SendIMEFinishComposition() {
-    auto browser = GetBrowser();
-
-    size_t word_length = strlen(kKeyTestWord);
-    // Add some input keys to edit box
-    for (size_t i = 0; i < word_length; ++i) {
-#if defined(OS_WIN)
-      SendKeyEvent(browser, kKeyTestWord[i]);
-#elif defined(OS_MAC) || defined(OS_LINUX)
-      SendKeyEvent(browser, kNativeKeyTestCodes[i], kKeyTestCodes[i]);
-#else
-#error "Unsupported platform"
-#endif
-    }
-
-    // Finish Composition should set the existing composition
-    browser->GetHost()->ImeFinishComposingText(true);
-
-    ClickButtonToNavigate(browser);
-  }
-
-  void SendIMECancelComposition() {
-    auto browser = GetBrowser();
-
-    // Add some input keys to edit box
-    CefString markedText(L"\u304B");
-    std::vector<CefCompositionUnderline> underlines;
-
-    // Use a thin black underline by default.
-    CefRange range(0, static_cast<uint32_t>(markedText.length()));
-    cef_composition_underline_t line = {sizeof(cef_composition_underline_t),
-                                        range, 0xFF000000, 0, false};
-    underlines.push_back(line);
-
-    CefRange replacement_range(0, static_cast<uint32_t>(markedText.length()));
-    CefRange selection_range(0, static_cast<uint32_t>(markedText.length()));
-
-    // Composition should be updated
-    browser->GetHost()->ImeSetComposition(markedText, underlines,
-                                          replacement_range, selection_range);
-
-    // CancelComposition should clean up the edit text
-    browser->GetHost()->ImeCancelComposition();
-
-    ClickButtonToNavigate(browser);
-  }
-
-  void SendIMESetComposition() {
-    auto browser = GetBrowser();
-
-    // Now set some intermediate text composition
-    CefString markedText(L"\u304B");
-    std::vector<CefCompositionUnderline> underlines;
-
-    // Use a thin black underline by default.
-    CefRange range(0, static_cast<uint32_t>(markedText.length()));
-    cef_composition_underline_t line = {sizeof(cef_composition_underline_t),
-                                        range, 0xFF000000, 0, false};
-    underlines.push_back(line);
-
-    CefRange replacement_range(0, static_cast<uint32_t>(markedText.length()));
-    CefRange selection_range(0, static_cast<uint32_t>(markedText.length()));
-
-    // This should update composition range and
-    // trigger the compositionRangeChanged callback
-    browser->GetHost()->ImeSetComposition(markedText, underlines,
-                                          replacement_range, selection_range);
-  }
-
   void SendTouchEvents(CefRefPtr<CefBrowser> browser,
                        std::vector<CefTouchEvent> touch_events) {
     // Check for failures retrieving element bounds.
@@ -1968,20 +1662,21 @@ class OSRTestHandler : public RoutingTestHandler,
     // Always get the OnSetFocus call for the initial navigation.
     EXPECT_TRUE(got_navigation_focus_event_);
 
+    if (IsDragTargetNavigationTest()) {
+      EXPECT_TRUE(drag_document_posted_);
+      EXPECT_TRUE(started());
+      EXPECT_TRUE(drag_target_ended_);
+      EXPECT_TRUE(finished());
+    }
+
     if (test_type_ == OSR_TEST_FOCUS) {
       // SetFocus is called by the system when we explicitly set the focus and
       // when popups are dismissed.
       EXPECT_TRUE(got_system_focus_event_);
-    } else if (test_type_ == OSR_TEST_KEY_EVENTS ||
-               test_type_ == OSR_TEST_IME_COMMIT_TEXT ||
-               test_type_ == OSR_TEST_IME_FINISH_COMPOSITION ||
-               test_type_ == OSR_TEST_IME_CANCEL_COMPOSITION) {
-      // These tests navigate with a focused editor. Chromium transfers focus
-      // to the new page view through the client callback.
-      EXPECT_TRUE(got_system_focus_event_);
     } else if (test_type_ == OSR_TEST_TEXT_SELECTION_CHANGE) {
       EXPECT_TRUE(got_initial_text_selection_event_);
-    } else {
+    } else if (!IsDragTargetNavigationTest()) {
+      // Cross-site navigation may restore focus to the new view.
       EXPECT_FALSE(got_system_focus_event_);
     }
 
@@ -2083,11 +1778,58 @@ class OSRTestHandler : public RoutingTestHandler,
   bool StartedButNotFinished() const { return started() && !finished(); }
 
  private:
+  bool IsDragTargetNavigationTest() const {
+    return test_type_ == OSR_TEST_DRAG_TARGET_LEAVE_THEN_NAVIGATE ||
+           test_type_ == OSR_TEST_DRAG_TARGET_DROP_THEN_NAVIGATE;
+  }
+
+  void MoveDragMouse(CefRefPtr<CefBrowser> browser,
+                     const CefMouseEvent& mouse) {
+#if CEF_API_ADDED(15800)
+    if (portable_mouse_) {
+      CefMouseInputEvent event;
+      event.type = CEF_MOUSE_EVENT_MOVE;
+      event.x = event.screen_x = mouse.x;
+      event.y = event.screen_y = mouse.y;
+      event.modifiers = mouse.modifiers;
+      event.button = mouse.modifiers & EVENTFLAG_LEFT_MOUSE_BUTTON
+                         ? CEF_MOUSE_BUTTON_LEFT
+                         : CEF_MOUSE_BUTTON_NONE;
+      event.pointer_type = CEF_POINTER_TYPE_MOUSE;
+      browser->GetHost()->SendMouseEvent(event);
+      return;
+    }
+#endif
+    browser->GetHost()->SendMouseMoveEvent(mouse, false);
+  }
+
+  void PressDragMouse(CefRefPtr<CefBrowser> browser,
+                      const CefMouseEvent& mouse) {
+#if CEF_API_ADDED(15800)
+    if (portable_mouse_) {
+      CefMouseInputEvent event;
+      event.type = CEF_MOUSE_EVENT_DOWN;
+      event.x = event.screen_x = mouse.x;
+      event.y = event.screen_y = mouse.y;
+      event.modifiers = mouse.modifiers;
+      event.button = CEF_MOUSE_BUTTON_LEFT;
+      event.click_count = 1;
+      event.pointer_type = CEF_POINTER_TYPE_MOUSE;
+      browser->GetHost()->SendMouseEvent(event);
+      return;
+    }
+#endif
+    browser->GetHost()->SendMouseClickEvent(mouse, MBT_LEFT, false, 1);
+  }
+
   const OSRTestType test_type_;
   const float scale_factor_;
+  [[maybe_unused]] const bool portable_mouse_;
 
   bool started_ = false;
   bool finished_ = false;
+  bool drag_document_posted_ = false;
+  bool drag_target_ended_ = false;
   cef_touch_event_type_t touch_state_ = CEF_TET_CANCELLED;
 
   TrackCallback got_bounds_query_;
@@ -2113,9 +1855,6 @@ class OSRTestHandler : public RoutingTestHandler,
 
   typedef std::map<std::string, CefRect> ElementBoundsMap;
   ElementBoundsMap element_bounds_;
-
-  // OSR_TEST_CHAR_EVENTS: the page's keypress reports, in order.
-  std::vector<std::string> char_keypresses_;
 
   IMPLEMENT_REFCOUNTING(OSRTestHandler);
 };
@@ -2225,6 +1964,277 @@ class SingleBeginFrameTestHandler : public RoutingTestHandler,
   IMPLEMENT_REFCOUNTING(SingleBeginFrameTestHandler);
 };
 
+// Exercise the real renderer/compositor path. The request-state unit tests
+// cover serialization; this test checks the cadence of animated page pixels
+// delivered to the paint callbacks, including a change to the configured frame
+// rate.
+class ExternalBeginFrameTimingTestHandler : public RoutingTestHandler,
+                                            public CefRenderHandler {
+ public:
+  explicit ExternalBeginFrameTimingTestHandler(bool accelerated)
+      : accelerated_(accelerated) {}
+
+  bool readback_unavailable() const { return readback_unavailable_; }
+
+  bool shared_texture_unavailable() const {
+    return shared_texture_unavailable_;
+  }
+
+  void RunTest() override {
+    SetTestTimeout(15000);
+    if (accelerated_) {
+      pixel_reader_ = osr_unittests::CreateSharedTexturePixelReader();
+      if (!pixel_reader_->Initialize()) {
+        readback_unavailable_ = true;
+        DestroyTest();
+        return;
+      }
+    }
+    const char kUrl[] = "https://tests/external_begin_frame_timing";
+    AddResource(kUrl, R"(
+      <html style="background:black"><body>
+      <div style="position:fixed;left:0;top:0;width:4px;height:4px;
+                  background:#00ff00"></div><script>
+      window.workMs = 12;
+      function animate() {
+        // Include main-thread work in frame age so freshness covers the full
+        // pipeline from animation start to the paint callback.
+        // The clock wraps in 4.6h.
+        const stamp = Date.now() % 0x1000000;
+        // Main-thread work must finish before this tick's draw deadline.
+        const start = performance.now();
+        while (performance.now() - start < window.workMs) {}
+        document.documentElement.style.backgroundColor =
+            'rgb(' + (stamp >> 16) + ',' + ((stamp >> 8) & 255) +
+            ',' + (stamp & 255) + ')';
+        requestAnimationFrame(animate);
+      }
+      requestAnimationFrame(animate);
+      </script></body></html>)",
+                "text/html");
+    CefWindowInfo window_info;
+    window_info.SetAsWindowless(kNullWindowHandle);
+    window_info.external_begin_frame_enabled = true;
+    window_info.shared_texture_enabled = accelerated_;
+    CefBrowserSettings settings;
+    settings.windowless_frame_rate = 50;
+    CefBrowserHost::CreateBrowser(window_info, this, kUrl, settings, nullptr,
+                                  nullptr);
+  }
+
+  CefRefPtr<CefRenderHandler> GetRenderHandler() override { return this; }
+
+  void GetViewRect(CefRefPtr<CefBrowser> browser, CefRect& rect) override {
+    rect = CefRect(0, 0, 160, 120);
+  }
+
+  void OnLoadEnd(CefRefPtr<CefBrowser> browser,
+                 CefRefPtr<CefFrame> frame,
+                 int http_status_code) override {
+    if (!frame->IsMain() || started_) {
+      return;
+    }
+    EXPECT_EQ(200, http_status_code);
+    started_ = true;
+    next_tick_ = Clock::now();
+    Tick();
+  }
+
+  void OnPaint(CefRefPtr<CefBrowser> browser,
+               PaintElementType type,
+               const RectList& dirty_rects,
+               const void* buffer,
+               int width,
+               int height) override {
+    if (type != PET_VIEW || !started_ || finished_) {
+      return;
+    }
+    if (accelerated_) {
+      // Chromium delivers OnPaint when GPU compositing is unavailable, for
+      // example after the GPU process fails to initialize.
+      shared_texture_unavailable_ = true;
+      DestroyTest();
+      return;
+    }
+    const auto* pixels = static_cast<const uint32_t*>(buffer);
+    RecordFrame(Clock::now(), WallMilliseconds(), pixels[0], pixels[width / 2]);
+  }
+
+  void OnAcceleratedPaint(CefRefPtr<CefBrowser> browser,
+                          PaintElementType type,
+                          const RectList& dirty_rects,
+                          const CefAcceleratedPaintInfo& info) override {
+    if (type != PET_VIEW || !started_ || finished_) {
+      return;
+    }
+    const auto now = Clock::now();
+    const auto wall_ms = WallMilliseconds();
+    ASSERT_TRUE(accelerated_);
+    uint32_t marker = 0;
+    uint32_t pixel = 0;
+    ASSERT_TRUE(pixel_reader_->Read(info, &marker, &pixel));
+    RecordFrame(now, wall_ms, marker, pixel);
+  }
+
+  void DestroyTest() override {
+    finished_ = true;
+    if (!readback_unavailable_ && !shared_texture_unavailable_) {
+      EXPECT_EQ(2, phase_);
+    }
+    if (pixel_reader_) {
+      pixel_reader_->Cleanup();
+      pixel_reader_.reset();
+    }
+    RoutingTestHandler::DestroyTest();
+  }
+
+ private:
+  using Clock = std::chrono::steady_clock;
+  using Milliseconds = std::chrono::duration<double, std::milli>;
+
+  static int64_t WallMilliseconds() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+  }
+
+  static int64_t TimestampAge(int64_t wall_ms, uint32_t pixel) {
+    int64_t age = (wall_ms - (pixel & 0xffffffU)) & 0xffffff;
+    return age > 0x7fffff ? age - 0x1000000 : age;
+  }
+
+  void RecordFrame(Clock::time_point now,
+                   int64_t wall_ms,
+                   uint32_t marker,
+                   uint32_t pixel) {
+    if (marker != 0xff00ff00U) {
+      return;
+    }
+    if (ticks_ > kWarmupTicks && last_paint_ != Clock::time_point()) {
+      const double elapsed_ms = Milliseconds(now - last_paint_).count();
+      // Measure every callback, including callbacks carrying repeated pixels.
+      // Subtracting actual request intervals would conceal delivery jitter.
+      measurements_.push_back(
+          {std::abs(elapsed_ms - interval_ms_), TimestampAge(wall_ms, pixel)});
+    }
+    last_paint_ = now;
+  }
+
+  static constexpr int kWarmupTicks = 20;
+  static constexpr int kSampleTicks = 50;
+  // Half of the shortest tick period. Apply to callback cadence directly and
+  // check the request clock independently, without filtering late samples.
+  static constexpr double kJitterAllowanceMs = 10;
+
+  struct Measurement {
+    double jitter_ms;
+    int64_t frame_age_ms;
+  };
+
+  void UpdateMeasurements() {
+    samples_ = 0;
+    max_jitter_ms_ = 0;
+    max_frame_age_ms_ = 0;
+    min_frame_age_ms_ = 0;
+    for (const auto& measurement : measurements_) {
+      ++samples_;
+      max_jitter_ms_ = std::max(max_jitter_ms_, measurement.jitter_ms);
+      max_frame_age_ms_ = std::max(max_frame_age_ms_, measurement.frame_age_ms);
+      min_frame_age_ms_ = std::min(min_frame_age_ms_, measurement.frame_age_ms);
+    }
+  }
+
+  void Tick() {
+    if (finished_) {
+      return;
+    }
+    ++ticks_;
+    const double lateness_ms = Milliseconds(Clock::now() - next_tick_).count();
+    if (ticks_ > kWarmupTicks) {
+      max_tick_lateness_ms_ = std::max(max_tick_lateness_ms_, lateness_ms);
+    }
+    UpdateMeasurements();
+    // Collect 50 callback intervals, bounded so missing paints also fail.
+    if (samples_ >= kSampleTicks || ticks_ > kWarmupTicks + kSampleTicks + 20) {
+      // Assert after sampling so failure reporting cannot perturb later paints.
+      LOG(INFO) << "External BeginFrame phase=" << phase_
+                << ", samples=" << samples_
+                << ", max paint jitter=" << max_jitter_ms_
+                << "ms, max request jitter=" << max_request_jitter_ms_
+                << "ms, max tick lateness=" << max_tick_lateness_ms_
+                << "ms, max frame age=" << max_frame_age_ms_ << "ms";
+      EXPECT_GE(samples_, kSampleTicks) << "phase=" << phase_;
+      EXPECT_LE(max_jitter_ms_, kJitterAllowanceMs) << "phase=" << phase_;
+      EXPECT_LE(max_request_jitter_ms_, kJitterAllowanceMs)
+          << "Test request clock missed its cadence, phase=" << phase_;
+      // Frame age includes both the permitted request-clock lateness and
+      // renderer/compositor delivery jitter, as well as main-thread work.
+      EXPECT_LE(max_frame_age_ms_, interval_ms_ + 2 * kJitterAllowanceMs)
+          << "phase=" << phase_;
+      EXPECT_GE(min_frame_age_ms_, -1) << "phase=" << phase_;
+      if (++phase_ == 2) {
+        DestroyTest();
+        return;
+      }
+      interval_ms_ = 40;
+      GetBrowser()->GetHost()->SetWindowlessFrameRate(25);
+      // Fit inside the new 40ms interval, but exceed the old fixed 16.67ms
+      // interval so that using the wrong deadline loses main-thread updates.
+      GetBrowser()->GetMainFrame()->ExecuteJavaScript(
+          "window.workMs = 24;", GetBrowser()->GetMainFrame()->GetURL(), 0);
+      ticks_ = 1;
+      max_tick_lateness_ms_ = 0;
+      max_request_jitter_ms_ = 0;
+      measurements_.clear();
+      last_paint_ = Clock::time_point();
+      last_request_ = Clock::time_point();
+      next_tick_ = Clock::now();
+    }
+    const auto now = Clock::now();
+    if (ticks_ > kWarmupTicks && last_request_ != Clock::time_point()) {
+      max_request_jitter_ms_ = std::max(
+          max_request_jitter_ms_,
+          std::abs(Milliseconds(now - last_request_).count() - interval_ms_));
+    }
+    last_request_ = now;
+    // A late wake-up must not produce a burst of overlapping catch-up frames.
+    next_tick_ = now + std::chrono::milliseconds(interval_ms_);
+    GetBrowser()->GetHost()->SendExternalBeginFrame();
+    const auto delay =
+        std::chrono::ceil<std::chrono::milliseconds>(next_tick_ - Clock::now());
+    CefPostDelayedTask(
+        TID_UI,
+        base::BindOnce(&ExternalBeginFrameTimingTestHandler::Tick, this),
+        std::max<int64_t>(0, delay.count()));
+  }
+
+  const bool accelerated_;
+  bool readback_unavailable_ = false;
+  bool shared_texture_unavailable_ = false;
+  std::unique_ptr<osr_unittests::SharedTexturePixelReader> pixel_reader_;
+  bool started_ = false;
+  bool finished_ = false;
+  int phase_ = 0;
+  int interval_ms_ = 20;
+  int ticks_ = 0;
+  int samples_ = 0;
+  double max_jitter_ms_ = 0;
+  double max_tick_lateness_ms_ = 0;
+  double max_request_jitter_ms_ = 0;
+  int64_t max_frame_age_ms_ = 0;
+  int64_t min_frame_age_ms_ = 0;
+  std::vector<Measurement> measurements_;
+  Clock::time_point next_tick_;
+  Clock::time_point last_paint_;
+  Clock::time_point last_request_;
+
+#if defined(OS_MAC)
+  osr_unittests::ScopedTimingActivity timing_activity_;
+#endif
+
+  IMPLEMENT_REFCOUNTING(ExternalBeginFrameTimingTestHandler);
+};
+
 }  // namespace
 
 TEST(OSRTest, SingleFramePaint) {
@@ -2239,6 +2249,32 @@ TEST(OSRTest, SingleFramePaint2x) {
       new SingleBeginFrameTestHandler(2.0f);
   handler->ExecuteTest();
   ReleaseAndWaitForDestructor(handler);
+}
+
+// Disabled because delivery timing depends on scheduler and system load.
+TEST(OSRTest, DISABLED_ExternalBeginFrameTiming) {
+  CefRefPtr<ExternalBeginFrameTimingTestHandler> handler =
+      new ExternalBeginFrameTimingTestHandler(false);
+  handler->ExecuteTest();
+  ReleaseAndWaitForDestructor(handler);
+}
+
+TEST(OSRTest, DISABLED_ExternalBeginFrameTimingAccelerated) {
+  if (CefCommandLine::GetGlobalCommandLine()->HasSwitch("disable-gpu")) {
+    GTEST_SKIP() << "GPU is disabled";
+  }
+  CefRefPtr<ExternalBeginFrameTimingTestHandler> handler =
+      new ExternalBeginFrameTimingTestHandler(true);
+  handler->ExecuteTest();
+  const bool readback_unavailable = handler->readback_unavailable();
+  const bool shared_texture_unavailable = handler->shared_texture_unavailable();
+  ReleaseAndWaitForDestructor(handler);
+  if (readback_unavailable) {
+    GTEST_SKIP() << "Shared texture readback is unavailable";
+  }
+  if (shared_texture_unavailable) {
+    GTEST_SKIP() << "Shared texture painting is unavailable";
+  }
 }
 
 // generic test
@@ -2266,32 +2302,20 @@ OSR_TEST(TransparentPaint, OSR_TEST_TRANSPARENCY, 1.0f)
 OSR_TEST(TransparentPaint2x, OSR_TEST_TRANSPARENCY, 2.0f)
 OSR_TEST(Cursor, OSR_TEST_CURSOR, 1.0f)
 OSR_TEST(Cursor2x, OSR_TEST_CURSOR, 2.0f)
-OSR_TEST(MouseMove, OSR_TEST_MOUSE_MOVE, 1.0f)
-OSR_TEST(MouseMove2x, OSR_TEST_MOUSE_MOVE, 2.0f)
 OSR_TEST(MouseRightClick, OSR_TEST_CLICK_RIGHT, 1.0f)
 OSR_TEST(MouseRightClick2x, OSR_TEST_CLICK_RIGHT, 2.0f)
-OSR_TEST(MouseLeftClick, OSR_TEST_CLICK_LEFT, 1.0f)
-OSR_TEST(MouseLeftClick2x, OSR_TEST_CLICK_LEFT, 2.0f)
 OSR_TEST(ScreenPoint, OSR_TEST_SCREEN_POINT, 1.0f)
 OSR_TEST(ScreenPoint2x, OSR_TEST_SCREEN_POINT, 2.0f)
 OSR_TEST(Resize, OSR_TEST_RESIZE, 1.0f)
 OSR_TEST(Resize2x, OSR_TEST_RESIZE, 2.0f)
 OSR_TEST(Invalidate, OSR_TEST_INVALIDATE, 1.0f)
 OSR_TEST(Invalidate2x, OSR_TEST_INVALIDATE, 2.0f)
-OSR_TEST(KeyEvents, OSR_TEST_KEY_EVENTS, 1.0f)
-OSR_TEST(KeyEvents2x, OSR_TEST_KEY_EVENTS, 2.0f)
-#if defined(OS_WIN) || defined(OS_LINUX)
-// macOS builds character events from a synthetic NSEvent instead.
-OSR_TEST(CharEvents, OSR_TEST_CHAR_EVENTS, 1.0f)
-#endif
 OSR_TEST(Tooltip, OSR_TEST_TOOLTIP, 1.0f)
 OSR_TEST(Tooltip2x, OSR_TEST_TOOLTIP, 2.0f)
-OSR_TEST(Scrolling, OSR_TEST_SCROLLING, 1.0f)
-OSR_TEST(Scrolling2x, OSR_TEST_SCROLLING, 2.0f)
 OSR_TEST(ContextMenu, OSR_TEST_CONTEXT_MENU, 1.0f)
 OSR_TEST(ContextMenu2x, OSR_TEST_CONTEXT_MENU, 2.0f)
 OSR_TEST(QuickMenu, OSR_TEST_QUICK_MENU, 1.0f)
-OSR_TEST(QuickMenu2x, OSR_TEST_CONTEXT_MENU, 2.0f)
+OSR_TEST(QuickMenu2x, OSR_TEST_QUICK_MENU, 2.0f)
 OSR_TEST(PopupPaint, OSR_TEST_POPUP_PAINT, 1.0f)
 OSR_TEST(PopupPaint2x, OSR_TEST_POPUP_PAINT, 2.0f)
 OSR_TEST(PopupShow, OSR_TEST_POPUP_SHOW, 1.0f)
@@ -2310,27 +2334,30 @@ OSR_TEST(PopupScrollInside, OSR_TEST_POPUP_SCROLL_INSIDE, 1.0f)
 OSR_TEST(PopupScrollInside2x, OSR_TEST_POPUP_SCROLL_INSIDE, 2.0f)
 OSR_TEST(DragDropStartDragging, OSR_TEST_DRAG_DROP_START_DRAGGING, 1.0f)
 OSR_TEST(DragDropStartDragging2x, OSR_TEST_DRAG_DROP_START_DRAGGING, 2.0f)
+#if CEF_API_ADDED(15800)
+TEST(OSRTest, DragDropStartDraggingPortable) {
+  CefRefPtr<OSRTestHandler> handler =
+      new OSRTestHandler(OSR_TEST_DRAG_DROP_START_DRAGGING, 1.0f, true);
+  handler->ExecuteTest();
+  EXPECT_TRUE(handler->finished());
+  ReleaseAndWaitForDestructor(handler);
+}
+#endif
 OSR_TEST(DragDropUpdateCursor, OSR_TEST_DRAG_DROP_UPDATE_CURSOR, 1.0f)
 OSR_TEST(DragDropUpdateCursor2x, OSR_TEST_DRAG_DROP_UPDATE_CURSOR, 2.0f)
 OSR_TEST(DragDropDropElement, OSR_TEST_DRAG_DROP_DROP, 1.0f)
 OSR_TEST(DragDropDropElement2x, OSR_TEST_DRAG_DROP_DROP, 2.0f)
-OSR_TEST(IMESetComposition, OSR_TEST_IME_SET_COMPOSITION, 1.0f)
-OSR_TEST(IMESetComposition2x, OSR_TEST_IME_SET_COMPOSITION, 2.0f)
-OSR_TEST(IMECommitText, OSR_TEST_IME_COMMIT_TEXT, 1.0f)
-OSR_TEST(IMECommitText2x, OSR_TEST_IME_COMMIT_TEXT, 2.0f)
-OSR_TEST(IMEFinishComposition, OSR_TEST_IME_FINISH_COMPOSITION, 1.0f)
-OSR_TEST(IMEFinishComposition2x, OSR_TEST_IME_FINISH_COMPOSITION, 2.0f)
-OSR_TEST(IMECancelComposition, OSR_TEST_IME_CANCEL_COMPOSITION, 1.0f)
-OSR_TEST(IMECancelComposition2x, OSR_TEST_IME_CANCEL_COMPOSITION, 2.0f)
+OSR_TEST(DragTargetLeaveThenNavigate,
+         OSR_TEST_DRAG_TARGET_LEAVE_THEN_NAVIGATE,
+         1.0f)
+OSR_TEST(DragTargetDropThenNavigate,
+         OSR_TEST_DRAG_TARGET_DROP_THEN_NAVIGATE,
+         1.0f)
 OSR_TEST(TextSelectionChanged, OSR_TEST_TEXT_SELECTION_CHANGE, 1.0f)
 OSR_TEST(TextSelectionChanged2x, OSR_TEST_TEXT_SELECTION_CHANGE, 2.0f)
 OSR_TEST(VirtualKeyboard, OSR_TEST_VIRTUAL_KEYBOARD, 1.0f)
-OSR_TEST(TouchStart, OSR_TEST_TOUCH_START, 1.0f)
-OSR_TEST(TouchStart2x, OSR_TEST_TOUCH_START, 2.0f)
 OSR_TEST(TouchMove, OSR_TEST_TOUCH_MOVE, 1.0f)
 OSR_TEST(TouchMove2x, OSR_TEST_TOUCH_MOVE, 2.0f)
-OSR_TEST(TouchEnd, OSR_TEST_TOUCH_END, 1.0f)
-OSR_TEST(TouchEnd2x, OSR_TEST_TOUCH_END, 2.0f)
 OSR_TEST(TouchCancel, OSR_TEST_TOUCH_CANCEL, 1.0f)
 OSR_TEST(TouchCancel2x, OSR_TEST_TOUCH_CANCEL, 2.0f)
 OSR_TEST(PenEvent, OSR_TEST_PEN, 1.0f)

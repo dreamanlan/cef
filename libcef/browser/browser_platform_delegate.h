@@ -26,6 +26,7 @@ class GURL;
 
 namespace blink {
 class WebGestureEvent;
+class WebKeyboardEvent;
 class WebMouseEvent;
 class WebMouseWheelEvent;
 class WebInputEvent;
@@ -226,12 +227,20 @@ class CefBrowserPlatformDelegate {
   virtual void WasResized();
 
   // Send input events.
+  // DEPRECATED: Use SendKeyboardEvent with a portable snapshot instead.
   virtual void SendKeyEvent(const CefKeyEvent& event);
+  virtual void SendMouseEvent(const CefMouseInputEvent& event);
+  virtual void SendGestureEvent(const CefGestureInputEvent& event);
+  virtual void SendWheelEvent(const CefWheelInputEvent& event);
+  virtual void SendKeyboardEvent(const CefKeyboardInputEvent& event);
+  // DEPRECATED: Use SendMouseEvent with a portable snapshot instead.
   virtual void SendMouseClickEvent(const CefMouseEvent& event,
                                    CefBrowserHost::MouseButtonType type,
                                    bool mouseUp,
                                    int clickCount);
+  // DEPRECATED: Use SendMouseEvent with a portable snapshot instead.
   virtual void SendMouseMoveEvent(const CefMouseEvent& event, bool mouseLeave);
+  // DEPRECATED: Use SendWheelEvent with a portable snapshot instead.
   virtual void SendMouseWheelEvent(const CefMouseEvent& event,
                                    int deltaX,
                                    int deltaY);
